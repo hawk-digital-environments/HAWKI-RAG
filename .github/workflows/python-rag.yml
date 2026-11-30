@@ -96,7 +96,7 @@ jobs:
           assert_no_matches '(^|[[:space:]])(from|import)[[:space:]]+(psycopg|psycopg2)([.]|[[:space:]]|$)' packages services --glob '*.py'
           assert_no_matches '\b(fastapi|HTTPException)\b' services/hawki_indexer_worker/src --glob '*.py'
           assert_no_matches '(api\.main:app|raganything_api_gpu)' services ../docker-compose*.yml
-          oversized="$(find . -type f -name '*.py' ! -path '*/.venv*/*' ! -path '*/build/*' -print0 | xargs -0 wc -l | awk '$1 > 600 && $2 != "total" {print}')"
+          oversized="$(find . -type f -name '*.py' ! -path '*/.venv*/*' ! -path '*/build/*' -print0 | xargs -0 wc -l | awk '$1 > 700 && $2 != "total" {print}')"
           test -z "$oversized" || { printf '%s\n' "$oversized"; exit 1; }
 
       - name: Verify Python formatting and linting

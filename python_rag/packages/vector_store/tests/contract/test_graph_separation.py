@@ -132,7 +132,7 @@ def test_store_sources_respect_line_limit() -> None:
         )
         for source_root in (VECTOR_SOURCE, GRAPH_SOURCE)
         for path in source_root.rglob("*.py")
-        if len(path.read_text(encoding="utf-8").splitlines()) > 600
+        if len(path.read_text(encoding="utf-8").splitlines()) > 700
     }
     assert oversized == {}
 

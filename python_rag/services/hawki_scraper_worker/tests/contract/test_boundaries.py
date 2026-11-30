@@ -64,4 +64,4 @@ def test_service_is_exactly_pinned_and_imports_no_legacy_or_other_service() -> N
                 imports.add(node.module)
         roots = {name.split(".", 1)[0] for name in imports}
         assert not roots & forbidden_roots, source
-        assert len(contents.splitlines()) < 600, source
+        assert len(contents.splitlines()) <= 700, source

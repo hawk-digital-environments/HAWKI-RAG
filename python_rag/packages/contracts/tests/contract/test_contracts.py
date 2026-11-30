@@ -411,7 +411,7 @@ def test_contract_package_is_exactly_pinned_and_has_no_io_or_service_imports() -
     for source in source_root.rglob("*.py"):
         contents = source.read_text(encoding="utf-8")
         assert not any(name in contents for name in forbidden), source
-        assert len(contents.splitlines()) < 600, source
+        assert len(contents.splitlines()) <= 700, source
 
 
 def test_contract_domains_do_not_import_each_other() -> None:

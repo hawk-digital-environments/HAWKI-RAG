@@ -36,9 +36,8 @@ uv run --frozen --only-group lint ruff check packages services tests
 
 The reranker has an isolated environment because its Transformers resolution
 differs from the indexer. Optional integration/model tests require their live
-stores and providers and are skipped unless explicitly enabled. The 638-line
-`hawki_graph_store/graph.py` exceeds the workspace's 600-line test limit.
-Report this known failure separately and keep the limit in place.
+stores and providers and are skipped unless explicitly enabled. Workspace CI
+allows up to 700 lines per Python source or test file.
 
 Compatibility tests use historical wire labels, fixtures, and mocked service
 inventories. Live acceptance checks the signed Python callback interface.

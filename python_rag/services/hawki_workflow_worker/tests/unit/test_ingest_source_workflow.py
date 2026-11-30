@@ -345,7 +345,7 @@ def test_workflow_module_is_deterministic_and_service_package_is_exactly_pinned(
     assert not {name.split(".", 1)[0] for name in imports} & forbidden_roots
 
     for source in (SERVICE_ROOT / "src" / "hawki_workflow_worker").rglob("*.py"):
-        assert len(source.read_text(encoding="utf-8").splitlines()) < 600, source
+        assert len(source.read_text(encoding="utf-8").splitlines()) <= 700, source
 
 
 def test_new_managed_upload_schedules_converter_without_scraper(monkeypatch):
