@@ -1,0 +1,50 @@
+[project]
+name = "hawki-backend"
+version = "0.1.0"
+description = "HAWKI RAG service API backend"
+requires-python = "==3.13.14"
+dependencies = [
+    "alembic==1.20.0",
+    "fastapi==0.139.2",
+    "hawki-rag-retrieval==0.1.0",
+    "hawki-graph-store==0.1.0",
+    "hawki-workflow-control==0.1.0",
+    "httpx==0.27.2",
+    "mcp==2.3.0",
+    "psycopg[binary]==3.3.6",
+    "pydantic==2.13.4",
+    "python-multipart==0.0.32",
+    "pyjwt[crypto]==2.15.1",
+    "sqlalchemy==2.0.55",
+    "uvicorn[standard]==0.54.0",
+]
+
+[dependency-groups]
+lint = [
+    "ruff==0.15.22",
+]
+test = [
+    "pytest==8.4.2",
+]
+
+[build-system]
+requires = ["uv_build==0.11.26"]
+build-backend = "uv_build"
+
+[tool.uv.sources]
+hawki-rag-retrieval = { path = "../python_rag/packages/retrieval", editable = true }
+hawki-graph-store = { path = "../python_rag/packages/graph_store", editable = true }
+hawki-workflow-control = { path = "../python_rag/packages/workflow_control", editable = true }
+
+[tool.ruff]
+target-version = "py313"
+line-length = 88
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "integration: opt-in live parity checks; skipped unless RAG_PARITY_INTEGRATION=1",
+]

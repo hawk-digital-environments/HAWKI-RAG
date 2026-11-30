@@ -1,0 +1,29 @@
+# Test-only project: no deployment env files, mounts, volumes or external networks.
+# Use -p rawki-managed-deletion-test; published ports bind only to loopback.
+services:
+  qdrant:
+    image: qdrant/qdrant:v1.18.3
+    ports: ["127.0.0.1:16333:6333"]
+  neo4j:
+    image: neo4j:5.22
+    env_file:
+      - ./managed-deletion-neo4j.env
+    ports: ["127.0.0.1:17687:7687"]
+  postgres:
+    image: postgres:16
+    env_file:
+      - ./managed-deletion-postgres.env
+    ports: ["127.0.0.1:15432:5432"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U temporal_test"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+  temporal:
+    image: temporalio/auto-setup:1.25.2
+    depends_on:
+      postgres:
+        condition: service_healthy
+    env_file:
+      - ./managed-deletion-temporal.env
+    ports: ["127.0.0.1:17233:7233"]
