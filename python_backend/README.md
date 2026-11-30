@@ -50,7 +50,7 @@ historical compatibility; service-only deployment rejects human identities.
 cd python_backend
 uv sync --frozen --all-groups
 uv run --frozen pytest
-uv run --frozen ruff check .
+uv run --frozen --only-group lint ruff check .
 ```
 
 Live readiness, inside the configured backend container:

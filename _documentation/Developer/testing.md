@@ -9,7 +9,7 @@ separately with Node.js. See the [runtime guide](../Operations/python_runtime.md
 cd python_backend
 uv sync --frozen --all-groups
 uv run --frozen pytest
-uv run --frozen ruff check .
+uv run --frozen --only-group lint ruff check .
 ```
 
 Set the integration-test flags and use a disposable PostgreSQL database with
@@ -31,7 +31,7 @@ setgid assertion.
 make python-deps
 cd python_rag
 uv run --frozen pytest -m "not integration"
-uv run --frozen ruff check packages services tests
+uv run --frozen --only-group lint ruff check packages services tests
 ```
 
 The reranker has an isolated environment because its Transformers resolution

@@ -62,10 +62,6 @@ jobs:
           --package hawki-converter-worker
           --package hawki-indexer-worker
 
-      - name: Install the pinned workspace quality tools
-        working-directory: python_rag
-        run: uv sync --frozen --only-group lint --inexact
-
       - name: Install the isolated CPU reranker environment
         working-directory: python_rag
         env:
@@ -106,8 +102,8 @@ jobs:
       - name: Verify Python formatting and linting
         working-directory: python_rag
         run: |
-          uv run --frozen --no-sync ruff format --check packages services tests
-          uv run --frozen --no-sync ruff check packages services tests
+          uv run --frozen --only-group lint ruff format --check packages services tests
+          uv run --frozen --only-group lint ruff check packages services tests
 
       - name: Run deterministic tests
         working-directory: python_rag

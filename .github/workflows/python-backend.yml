@@ -56,11 +56,11 @@ jobs:
 
       - name: Verify linting
         working-directory: python_backend
-        run: uv run --frozen --no-sync ruff check .
+        run: uv run --frozen --only-group lint ruff check .
 
       - name: Verify formatting
         working-directory: python_backend
-        run: uv run --frozen --no-sync ruff format --check .
+        run: uv run --frozen --only-group lint ruff format --check .
 
       - name: Apply the database migrations
         working-directory: python_backend
