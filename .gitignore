@@ -1,13 +1,9 @@
-# Dependencies and historical local artifacts
+# Dependencies
 node_modules/
-/vendor/
-/.phpunit.result.cache
-/.phpunit.cache/
 
 # Environment and secrets
 /docker/env/epoch15c.cutover.env
 /.secrets/
-/public/
 .env
 .env.backup
 .env.production
@@ -17,15 +13,10 @@ node_modules/
 /auth.json
 docker-compose.override.yml
 
-# Historical local data
-/storage/
-
 # Local RAG/runtime data
 /rag_storage/
 /python_rag/public/
 /python_rag/rag_storage/
-/python_rag/rabbit_worker/
-/python_rag/rabbitmq/
 /python_rag/workers/
 
 # Python caches and test artifacts
@@ -48,9 +39,6 @@ dist/
 build/
 _documentation.build/build
 _documentation.build/.docusaurus
-
-# Bruno collections stay local-only
-/bruno/
 
 # Logs and OS/editor files
 *.log
@@ -78,11 +66,6 @@ yarn-error.log
 *.json
 !/_documentation.build/package.json
 !/_documentation.build/package-lock.json
-
-# Refactor notes
-refactor_code_python.md
-refactor_code*.md
-refacor_code*.md
 
 # Local OpenCode config
 opencode.json
