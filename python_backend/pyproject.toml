@@ -7,9 +7,10 @@ dependencies = [
     "alembic==1.20.0",
     "fastapi==0.139.2",
     "hawki-rag-retrieval==0.1.0",
+    "hawki-reranking==0.1.0",
     "hawki-graph-store==0.1.0",
     "hawki-workflow-control==0.1.0",
-    "httpx==0.27.2",
+    "httpx==0.28.1",
     "mcp==2.3.0",
     "psycopg[binary]==3.3.6",
     "pydantic==2.13.4",
@@ -18,6 +19,10 @@ dependencies = [
     "sqlalchemy==2.0.55",
     "uvicorn[standard]==0.54.0",
 ]
+
+[project.optional-dependencies]
+local-reranker-cpu = ["hawki-reranking[local]==0.1.0", "torch==2.13.0"]
+local-reranker-gpu = ["hawki-reranking[local]==0.1.0", "torch==2.13.0"]
 
 [dependency-groups]
 lint = [
@@ -33,8 +38,26 @@ build-backend = "uv_build"
 
 [tool.uv.sources]
 hawki-rag-retrieval = { path = "../python_rag/packages/retrieval", editable = true }
+hawki-reranking = { path = "../python_rag/packages/reranking", editable = true }
 hawki-graph-store = { path = "../python_rag/packages/graph_store", editable = true }
 hawki-workflow-control = { path = "../python_rag/packages/workflow_control", editable = true }
+torch = [
+    { index = "pytorch-cpu", extra = "local-reranker-cpu" },
+    { index = "pytorch-cu130", extra = "local-reranker-gpu" },
+]
+
+[tool.uv]
+conflicts = [[{ extra = "local-reranker-cpu" }, { extra = "local-reranker-gpu" }]]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[[tool.uv.index]]
+name = "pytorch-cu130"
+url = "https://download.pytorch.org/whl/cu130"
+explicit = true
 
 [tool.ruff]
 target-version = "py313"

@@ -66,6 +66,9 @@ yarn-error.log
 *.json
 !/_documentation.build/package.json
 !/_documentation.build/package-lock.json
+!/python_rag/benchmarks/rerank/dataset.json
+!/python_rag/benchmarks/rerank/models.json
+!/python_rag/benchmarks/rerank/queries.json
 
 # Local OpenCode config
 opencode.json

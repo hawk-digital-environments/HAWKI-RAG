@@ -1,4 +1,4 @@
-"""Lazy model adapter; loading occurs once on the first rerank request."""
+"""Load a CrossEncoder once, on demand or during startup."""
 
 from __future__ import annotations
 
@@ -19,6 +19,9 @@ class LazyCrossEncoder:
 
     def predict(self, pairs: list[list[str]]) -> Any:
         return self._get_model().predict(pairs)
+
+    def preload(self) -> None:
+        self.predict([["warmup query", "warmup document"]])
 
     def _get_model(self) -> RerankingModel:
         if self._model is not None:

@@ -155,7 +155,6 @@ def live_litellm() -> LiveLiteLLM:
                 "LITELLM_API_URL",
             )
         ]
-        + ["http://127.0.0.1:4000/v1", "http://litellm:4000/v1"]
     )
     headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
     failures: list[str] = []
@@ -165,6 +164,7 @@ def live_litellm() -> LiveLiteLLM:
                 f"{api_url}/models",
                 headers=headers,
                 timeout=_probe_timeout(),
+                allow_redirects=False,
             )
         except requests.exceptions.RequestException as exc:
             failures.append(f"{api_url} ({type(exc).__name__})")
@@ -186,8 +186,7 @@ def live_litellm() -> LiveLiteLLM:
         return LiveLiteLLM(api_url=api_url, api_key=api_key, models=models)
 
     unavailable(
-        "the optional LiteLLM profile was not reachable/authenticated; start it "
-        "with the Compose 'litellm' profile and set "
+        "the external LiteLLM proxy was not reachable or did not authorize the request; set "
         "RAWKI_INTEGRATION_LITELLM_API_URL/LITELLM_API_KEY "
         f"(probes: {', '.join(failures) or 'none'})"
     )

@@ -7,6 +7,8 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import pytest
+
 
 class _FakeResponse:
     ok = True
@@ -63,6 +65,39 @@ def _hits() -> list[dict[str, object]]:
             },
         },
     ]
+
+
+@pytest.mark.parametrize(
+    ("response", "error_type"),
+    [(object(), "ValueError"), (RuntimeError("private payload"), "RuntimeError")],
+)
+def test_rerank_failure_preserves_order_and_logs_only_type(
+    response, error_type, caplog
+):
+    from hawki_rag_retrieval.adapters import rerank_hits
+
+    def rerank(_query, _documents, top_n):
+        if isinstance(response, RuntimeError):
+            raise response
+        return response
+
+    hits = _hits()
+    ranked = rerank_hits(
+        hits=hits,
+        user_query="private query",
+        provider=SimpleNamespace(),
+        query_vector=None,
+        mode="external",
+        top_n=2,
+        mix_mode=False,
+        mix_weight=0.5,
+        reranker=SimpleNamespace(rerank=rerank),
+    )
+    assert ranked is hits
+    assert (
+        f"Reranker failed ({error_type}); continuing with original order" in caplog.text
+    )
+    assert "private" not in caplog.text
 
 
 class ExternalRerankerContractTests(unittest.TestCase):

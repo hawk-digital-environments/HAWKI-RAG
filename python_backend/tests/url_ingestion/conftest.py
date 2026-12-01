@@ -167,7 +167,7 @@ def create(env, key="one", **changes):
     )[1]
 
 
-def request(env, path, body=None, method="POST", headers=None):
+def request(env, path, body=None, method="POST", headers=None, *, content=None):
     async def send():
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=env.app), base_url="http://test"
@@ -176,6 +176,7 @@ def request(env, path, body=None, method="POST", headers=None):
                 method,
                 path,
                 json=body,
+                content=content,
                 headers=headers
                 if headers is not None
                 else {"Authorization": "Bearer test", "Idempotency-Key": "one"},

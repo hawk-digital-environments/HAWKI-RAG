@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable
+from contextlib import asynccontextmanager
 import hmac
+import logging
+import os
 
 from fastapi import FastAPI, Header, HTTPException
 from hawki_rag_contracts.retrieval.rerank import (
@@ -16,6 +20,20 @@ from hawki_reranker.errors import InvalidRerankRequest
 from hawki_reranker.model import LazyCrossEncoder, RerankingModel
 from hawki_reranker.settings import RerankerSettings, load_settings
 
+logger = logging.getLogger(__name__)
+
+
+@asynccontextmanager
+async def _lifespan(application: FastAPI):
+    model = application.state.reranking_model
+    enabled = os.environ.get("HAWKI_RERANKER_PRELOAD", "").strip().lower()
+    if enabled in {"1", "on", "true", "yes"} and isinstance(model, LazyCrossEncoder):
+        try:
+            await asyncio.to_thread(model.preload)
+        except Exception as exc:
+            logger.warning("Reranker preload failed (%s)", type(exc).__name__)
+    yield
+
 
 def create_app(
     *,
@@ -23,7 +41,7 @@ def create_app(
     model_factory: Callable[[str], RerankingModel] = LazyCrossEncoder,
 ) -> FastAPI:
     active_settings = settings or load_settings()
-    application = FastAPI(title="HAWKI Reranker", version="0.1.0")
+    application = FastAPI(title="HAWKI Reranker", version="0.1.0", lifespan=_lifespan)
     application.state.reranking_model = model_factory(active_settings.model_name)
 
     @application.get("/health")

@@ -32,7 +32,7 @@ def test_workspace_has_one_root_lock_and_no_nested_workspace_metadata() -> None:
 
     assert workspace_owners == [ROOT / "pyproject.toml"]
     # Current shared packages and deployable workers; the retired bridge is absent.
-    assert len(_members()) == 17
+    assert len(_members()) == 18
     assert not (ROOT / "services" / "hawki_bridge").exists()
     assert list(ROOT.rglob("uv.lock")) == [ROOT / "uv.lock"]
     assert list((ROOT / "packages").rglob(".python-version")) == []
@@ -119,6 +119,7 @@ def test_package_dependencies_are_limited_to_intentional_shared_edges() -> None:
         ("hawki-rag-retrieval", "hawki-observability"),
         ("hawki-rag-retrieval", "hawki-rag-contracts"),
         ("hawki-rag-retrieval", "hawki-rag-text"),
+        ("hawki-rag-retrieval", "hawki-reranking"),
         ("hawki-rag-retrieval", "hawki-vector-store"),
         ("hawki-workflow-control", "hawki-rag-contracts"),
     }

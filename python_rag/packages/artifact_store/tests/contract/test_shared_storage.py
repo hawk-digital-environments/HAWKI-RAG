@@ -17,6 +17,7 @@ COMPOSE_FILES = (
     COMPOSE_FILE,
     ROOT / "docker-compose.local.yml",
     ROOT / "docker-compose-gpu-override.yml",
+    ROOT / "docker-compose.external-models.yml",
 )
 ENV_EXAMPLE_FILE = ROOT / ".env.example"
 MAKEFILE = ROOT / "Makefile"

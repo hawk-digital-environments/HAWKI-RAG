@@ -6,7 +6,9 @@ from typing import Any, Optional, Protocol, cast
 
 import requests as requests_module
 from hawki_rag_text.safety import strip_control_characters
+
 from .external_reranker import load_external_reranker_settings
+from .reranker_documents import extract_rerank_documents, response_scores
 
 # Preserve historical logger identity per Epoch 4 D3 decision
 logger = logging.getLogger("hawki_bridge.adapters.reranker_client")
@@ -33,6 +35,12 @@ class _RerankerHTTPClient(Protocol):
         timeout: float,
         allow_redirects: bool = False,
     ) -> _RerankerHTTPResponse: ...
+
+
+class _DocumentReranker(Protocol):
+    def rerank(
+        self, query: str, documents: list[str], top_n: int | None = None
+    ) -> object: ...
 
 
 def _cosine(a: list[float], b: list[float]) -> float:
@@ -108,6 +116,7 @@ def rerank_hits(
     mix_mode: bool,
     mix_weight: float,
     http_client: _RerankerHTTPClient | None = None,
+    reranker: _DocumentReranker | None = None,
 ) -> list[dict[str, Any]]:
     """Rerank bounded leading hits while retaining the untouched result tail.
 
@@ -133,6 +142,15 @@ def rerank_hits(
     )
 
     try:
+        if mode == "external" and reranker is not None:
+            response = reranker.rerank(
+                user_query, extract_rerank_documents(candidates), top_n=len(candidates)
+            )
+            scores = response_scores(response, len(candidates))
+            return _rank_candidates(
+                candidates, scores, hits, mix_mode, mix_weight, orig_scores
+            )
+
         if mode == "cosine":
             base_vec = query_vector
             if base_vec is None:
@@ -286,8 +304,8 @@ def rerank_hits(
                     return _rank_candidates(
                         candidates, rr_scores, hits, mix_mode, mix_weight, orig_scores
                     )
-    except requests_module.RequestException:
-        logger.exception("Reranker failed; continuing with original order")
-    except Exception:
-        logger.exception("Reranker failed; continuing with original order")
+    except Exception as exc:
+        logger.warning(
+            "Reranker failed (%s); continuing with original order", type(exc).__name__
+        )
     return hits

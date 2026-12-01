@@ -9,6 +9,9 @@
 - Inline text and file uploads share the managed document API and workflow.
 - The Temporal scraper worker handles crawler requests. The production
   scraper image remains an optional Compose addon.
+- **In-process reranking.** FastAPI can call Cohere, Jina, or Voyage through the
+  LiteLLM Python SDK, or run a local CrossEncoder with CPU or CUDA packages.
+  An existing LiteLLM gateway can use a second alias for transient failures.
 
 - **Verified managed-document deletion.** The earlier deletion path used a
   dedicated Temporal workflow. The Python backend now owns scoped cleanup of
@@ -30,6 +33,9 @@
   completion only after in-flight sink calls finish, then resume pending deletion
   automatically. The task API preserves evidence until scoped cleanup is verified.
 - **Clearer ingestion progress.** The pipeline API reports chunk and vector counts from completed worker events.
+- **External model development mode.** `make up-core WITH_OLLAMA=0` starts the
+  headless stack without the local Ollama service. The production GPU addon
+  gives FastAPI device access for in-process reranking.
 
 ### Bugfix
 
@@ -64,7 +70,8 @@
   for scheduler deployment and recovery behavior.
 
 - Deployment-owned model settings and dataset metadata select providers and
-  physical storage scope. Live model readiness currently probes Ollama.
+  physical storage scope. Readiness checks configured Ollama and external
+  LiteLLM model inventories. Compose no longer deploys a LiteLLM proxy.
 
 ### Deprecation
 

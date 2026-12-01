@@ -21,6 +21,30 @@ Inspect execution history and pending activities before retries. Use canonical p
 
 Keep historical executions, immutable receipts and original artifacts intact. See [recovery](ingestion_recovery.md), [monitoring](monitoring.md) and [deployment](python_runtime.md).
 
+## Model warmup
+
+Set `MODEL_WARMUP_ENABLED=true` on the workflow worker to run synthetic
+inference at startup and once a day. Set the models explicitly with
+`OLLAMA_EMBED_MODEL`, `OLLAMA_RAG_MODEL`, and optionally `OLLAMA_VISION_MODEL`.
+The schedule defaults to `0 6 * * *` in `Europe/Berlin`. Use
+`MODEL_WARMUP_SCHEDULE_CRON` and `MODEL_WARMUP_SCHEDULE_TZ` to change it.
+`MODEL_WARMUP_INCLUDE_VISION=false` skips the vision model.
+
+`MODEL_WARMUP_PROVIDER=litellm` uses the worker's existing LiteLLM gateway URL,
+credential, and `LITELLM_EMBED_MODEL`, `LITELLM_CHAT_MODEL`, and
+`LITELLM_VISION_MODEL` aliases. Enable it only when recurring inference on those
+routes is approved. Activities read the current worker settings, so previously
+scheduled work skips inference after you disable warmup and recreate the worker.
+
+For retrieval warmup, set `MODEL_WARMUP_DATASET_ID` to an approved logical
+dataset and mount a read-only token file at `MODEL_WARMUP_SERVICE_JWT_FILE`.
+Provision a service principal with `rag:query` and a grant for that dataset.
+Refresh its short-lived JWT before expiry. The worker reads the current token on
+each attempt and calls `/v1/query` at `MODEL_WARMUP_API_URL`, which defaults to
+`http://rag_backend`. `MODEL_WARMUP_QUERY` can set a diagnostic query that
+returns evidence from the dataset. FastAPI applies its ordinary authentication
+and dataset checks, and generation is disabled for this request.
+
 ## Dataset deletion in the background
 
 Dataset retirement creates cleanup work for the sources owned by the dataset. Reconcile pending cleanup through the configured backend coordinator and canonical APIs. Do not substitute an unrelated queue task or a broad store deletion for ownership, writer release and quiescence evidence.

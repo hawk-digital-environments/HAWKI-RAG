@@ -4,10 +4,12 @@ on:
   push:
     paths:
       - "python_backend/**"
+      - "python_rag/packages/**"
       - ".github/workflows/python-backend.yml"
   pull_request:
     paths:
       - "python_backend/**"
+      - "python_rag/packages/**"
       - ".github/workflows/python-backend.yml"
 
 permissions:
@@ -49,6 +51,15 @@ jobs:
       - name: Verify the dependency lock is current
         working-directory: python_backend
         run: uv lock --check
+
+      - name: Verify optional CrossEncoder resolutions
+        working-directory: python_backend
+        run: |
+          uv export --frozen --extra local-reranker-cpu --no-dev --no-hashes --output-file "$RUNNER_TEMP/reranker-cpu.txt"
+          uv export --frozen --extra local-reranker-gpu --no-dev --no-hashes --output-file "$RUNNER_TEMP/reranker-gpu.txt"
+          grep -q '^torch==2.13.0+cpu' "$RUNNER_TEMP/reranker-cpu.txt"
+          grep -q '^torch==2.13.0+cu130' "$RUNNER_TEMP/reranker-gpu.txt"
+          ! grep -Eq '^(cuda-|nvidia-)' "$RUNNER_TEMP/reranker-cpu.txt"
 
       - name: Install the pinned environment
         working-directory: python_backend

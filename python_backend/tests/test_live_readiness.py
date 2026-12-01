@@ -1,5 +1,6 @@
 """Adversarial consumer, privilege and graph readiness scenarios; no live stores."""
 
+import json
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -10,6 +11,120 @@ import requests
 from hawki_backend import readiness
 from hawki_backend.deployment import ENABLE_FLAGS
 from test_readiness import environment
+
+
+@pytest.mark.parametrize("include_ollama", [False, True])
+def test_model_readiness_checks_each_provider_and_active_dataset(
+    monkeypatch, include_ollama
+):
+    models = {
+        "litellm": {"chat_model": "external/chat", "vision_model": "external/vision"}
+    }
+    dataset_models = [("litellm", "external/embed")]
+    if include_ollama:
+        models["ollama"] = {
+            "chat_model": "ollama_chat/chat",
+            "vision_model": "vision:latest",
+        }
+        dataset_models.append(("ollama", "ollama_embed/embed:latest"))
+    env = environment() | {
+        "RAG_BACKEND_QUERY_MODELS": json.dumps(models),
+        "LITELLM_API_URL": " https://models.example.invalid/team/v1/ ",
+        "LITELLM_API_KEY": " test-bearer ",
+        "OLLAMA_API_URL": "http://models.internal/api",
+    }
+    engine = MagicMock()
+    connection = engine.connect.return_value.__enter__.return_value
+    connection.execute.return_value = dataset_models
+    monkeypatch.setattr(readiness, "build_engine", lambda _: engine)
+    calls = []
+
+    def respond(request):
+        assert request.method == "GET"
+        calls.append(str(request.url))
+        if request.url.path == "/api/tags":
+            assert "authorization" not in request.headers
+            return httpx.Response(
+                200,
+                json={
+                    "models": [
+                        {"name": f"{name}:latest"}
+                        for name in ("chat", "vision", "embed")
+                    ]
+                },
+            )
+        assert str(request.url) == "https://models.example.invalid/team/v1/models"
+        assert request.headers["authorization"] == "Bearer test-bearer"
+        return httpx.Response(
+            200,
+            json={
+                "data": [
+                    {"id": f"external/{name}"} for name in ("chat", "vision", "embed")
+                ]
+            },
+        )
+
+    client = httpx.Client
+    monkeypatch.setattr(
+        httpx,
+        "Client",
+        lambda **kw: client(transport=httpx.MockTransport(respond), **kw),
+    )
+    readiness._models(env)
+    assert calls == (["http://models.internal/api/tags"] if include_ollama else []) + [
+        "https://models.example.invalid/team/v1/models"
+    ]
+    assert (
+        str(connection.execute.call_args_list[0].args[0]) == "SET TRANSACTION READ ONLY"
+    )
+    engine.dispose.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "status, inventory, provider",
+    [
+        (401, {}, "litellm"),
+        (403, {}, "litellm"),
+        (302, {}, "litellm"),
+        (503, {}, "litellm"),
+        (200, {"data": [{"id": "chat"}, {"id": "vision"}]}, "litellm"),
+        (200, {"data": {"id": "embed"}}, "litellm"),
+        (
+            200,
+            {"data": [{"id": model} for model in ("chat", "vision", "embed")]},
+            "ollama",
+        ),
+    ],
+)
+def test_model_readiness_rejects_bad_proxy_or_unavailable_model(
+    monkeypatch, status, inventory, provider
+):
+    env = environment() | {
+        "RAG_BACKEND_QUERY_MODELS": '{"litellm":{"chat_model":"chat","vision_model":"vision"}}',
+        "LITELLM_API_URL": "https://models.example.invalid/v1",
+    }
+    engine = MagicMock()
+    connection = engine.connect.return_value.__enter__.return_value
+    connection.execute.return_value = [(provider, "embed")]
+    monkeypatch.setattr(readiness, "build_engine", lambda _: engine)
+    calls = []
+
+    def respond(request):
+        assert request.method == "GET" and "authorization" not in request.headers
+        calls.append(str(request.url))
+        return httpx.Response(
+            status, json=inventory, headers={"Location": "https://other.invalid"}
+        )
+
+    client = httpx.Client
+    monkeypatch.setattr(
+        httpx,
+        "Client",
+        lambda **kw: client(transport=httpx.MockTransport(respond), **kw),
+    )
+    with pytest.raises(httpx.HTTPStatusError if status != 200 else ValueError):
+        readiness._models(env)
+    assert calls == ["https://models.example.invalid/v1/models"]
 
 
 @pytest.fixture
@@ -325,6 +440,44 @@ def test_external_reranker_uses_runtime_endpoint_auth_model(monkeypatch, fault):
     else:
         with pytest.raises((ValueError, httpx.HTTPError, requests.RequestException)):
             readiness._reranker(env)
+
+
+@pytest.mark.parametrize("malformed", [False, True])
+def test_sdk_reranker_probe_uses_bounded_synthetic_request(monkeypatch, malformed):
+    from hawki_reranking.litellm_reranker import litellm
+    from litellm.types.rerank import RerankResponse
+
+    def rerank(**kwargs):
+        assert kwargs["model"] == "cohere/rerank-v3.5"
+        assert kwargs["timeout"] == 5
+        assert kwargs["documents"] == ["RAWKI readiness document."]
+        assert kwargs["top_n"] == 1
+        return RerankResponse(
+            results=[] if malformed else [{"index": 0, "relevance_score": 0.9}]
+        )
+
+    monkeypatch.setattr(litellm, "rerank", rerank)
+    env = {
+        "RAG_BACKEND_QUERY_RERANKER": "external",
+        "RERANKER_PROVIDER": "litellm",
+        "RERANKER_MODEL": "cohere/rerank-v3.5",
+    }
+    if malformed:
+        with pytest.raises(ValueError, match="omitted candidates"):
+            readiness._reranker(env)
+    else:
+        readiness._reranker(env)
+
+
+def test_local_readiness_checks_serving_backend_without_allocating_model(monkeypatch):
+    def health(_env, url):
+        assert url == "http://127.0.0.1/v1/health"
+        return {"status": "ok"}
+
+    monkeypatch.setattr(readiness, "_http", health)
+    readiness._reranker(
+        {"RAG_BACKEND_QUERY_RERANKER": "external", "RERANKER_PROVIDER": "local"}
+    )
 
 
 @pytest.mark.parametrize("fault", ["valid", "key", "model"])

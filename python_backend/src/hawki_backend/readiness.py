@@ -304,17 +304,46 @@ def _jwks(env: Mapping[str, str]) -> None:
 
 
 def _models(env: Mapping[str, str]) -> None:
-    models = json.loads(env["RAG_BACKEND_QUERY_MODELS"])
-    if set(models) != {"ollama"}:
-        raise ValueError("Model availability needs a reviewed provider-specific probe")
-    from hawki_model_providers.ollama import ollama_api_url
+    from hawki_model_providers.litellm import load_litellm_endpoint
+    from hawki_model_providers.ollama import ollama_api_url, ollama_model_name
 
-    inventory = _http(env, ollama_api_url(env) + "/tags")
-    available = {row["name"].removesuffix(":latest") for row in inventory["models"]}
+    from .query.settings import load_query_models
+
+    models = load_query_models(env)
+    if models.keys() - {"ollama", "litellm"}:
+        raise ValueError("Unsupported model readiness provider")
+
+    def model_name(provider: str, name: str) -> str:
+        return (
+            ollama_model_name(name).removesuffix(":latest")
+            if provider == "ollama"
+            else name
+        )
+
+    available: dict[str, set[str]] = {}
+    if "ollama" in models:
+        inventory = _http(env, ollama_api_url(env) + "/tags")
+        available["ollama"] = {
+            row["name"].removesuffix(":latest") for row in inventory["models"]
+        }
+    if "litellm" in models:
+        base, key = load_litellm_endpoint(env)
+        headers = {"Authorization": f"Bearer {key}"} if key else {}
+        inventory = _http(env, base + "/models", headers)
+        rows = inventory.get("data")
+        if not isinstance(rows, list) or not all(
+            isinstance(row, dict) and isinstance(row.get("id"), str) and row["id"]
+            for row in rows
+        ):
+            raise ValueError("Invalid LiteLLM model inventory")
+        available["litellm"] = {row["id"] for row in rows}
+
     required = {
-        value.removesuffix(":latest")
-        for row in models.values()
-        for value in row.values()
+        provider: {
+            model_name(provider, selection.chat_model),
+            model_name(provider, selection.vision_model),
+        }
+        for provider, selection in models.items()
     }
     engine = build_engine(load_database_settings(env))
     try:
@@ -325,12 +354,14 @@ def _models(env: Mapping[str, str]) -> None:
                     "SELECT embedding_provider,embedding_model FROM hawki_backend.datasets WHERE status='active'"
                 )
             ):
-                if provider != "ollama":
-                    raise ValueError("Embedding provider needs an availability probe")
-                required.add(model.removeprefix("ollama/").removesuffix(":latest"))
+                if provider not in required:
+                    raise ValueError(
+                        "Active dataset provider has no query model registry"
+                    )
+                required[provider].add(model_name(provider, model))
     finally:
         engine.dispose()
-    if not required <= available:
+    if any(not names <= available[provider] for provider, names in required.items()):
         raise ValueError("Required models unavailable")
 
 
@@ -495,6 +526,24 @@ def _reranker(env):
         return
     if mode != "external":
         raise ValueError("unsupported_reranker_availability_probe")
+    if env.get("RERANKER_PROVIDER", "").strip().lower() == "local":
+        # A listening backend has already run synthetic inference in its lifespan.
+        # Loading the model in this CLI would duplicate its accelerator memory.
+        url = env.get("RAG_BACKEND_LOCAL_HEALTH_URL", "http://127.0.0.1/v1/health")
+        if _http(env, url) != {"status": "ok"}:
+            raise ValueError("Local reranker backend is unavailable")
+        return
+    from hawki_rag_retrieval.adapters.reranker_factory import build_document_reranker
+
+    documents = ["RAWKI readiness document."]
+    reranker = build_document_reranker(env, timeout=5)
+    if reranker is not None:
+        from hawki_rag_retrieval.adapters.reranker_documents import response_scores
+
+        result = reranker.rerank("RAWKI readiness", documents, top_n=len(documents))
+        response_scores(result, len(documents))
+        return
+
     import requests
     from hawki_rag_retrieval.adapters.external_reranker import (
         load_external_reranker_settings,
@@ -505,7 +554,6 @@ def _reranker(env):
     if not settings.model:
         raise ValueError("External reranker model must be explicit")
     # Deterministic inference only: no user data, callbacks, jobs or persistence.
-    documents = ["RAWKI readiness document."]
     response = requests.post(
         settings.url,
         headers=settings.headers,

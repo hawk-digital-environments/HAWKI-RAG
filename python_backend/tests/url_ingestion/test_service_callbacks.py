@@ -23,8 +23,9 @@ def callback(env, payload, *, stamp=None, valid=True, route="worker-events"):
     return request(
         env,
         f"/internal/pipeline/{route}",
-        payload,
+        content=raw,
         headers={
+            "Content-Type": "application/json",
             "X-Hawki-Timestamp": stamp,
             "X-Hawki-Signature": "v1=" + (signature if valid else "0" * 64),
         },

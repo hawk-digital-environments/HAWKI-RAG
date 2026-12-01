@@ -14,3 +14,9 @@ factory exports without loading both adapters during a plain package import.
 From `python_rag`, run `uv run --group test --package hawki-model-providers
 pytest packages/model_providers/tests`. The `integration/` category requires a
 live Ollama or LiteLLM endpoint.
+
+## External LiteLLM proxy
+
+Use the OpenAI-compatible `LITELLM_API_URL` and `LITELLM_API_KEY` issued by
+the independent proxy operator. Set query and dataset models to the exact
+aliases advertised by that proxy.

@@ -69,6 +69,19 @@ def ollama_api_url(env=None) -> str:
     return source.get("OLLAMA_API_URL", "http://ollama:11434/api").rstrip("/")
 
 
+def ollama_model_name(model: str) -> str:
+    """Convert a recognized routing prefix to the name used by Ollama's API."""
+    prefix, _, name = model.partition("/")
+    return (
+        name if name and prefix in {"ollama", "ollama_chat", "ollama_embed"} else model
+    )
+
+
+def _keep_alive() -> dict[str, str]:
+    value = os.environ.get("OLLAMA_KEEP_ALIVE", "").strip()
+    return {"keep_alive": value} if value else {}
+
+
 class OllamaProvider:
     def __init__(self, *, http_client: _OllamaHTTPClient | None = None) -> None:
         self._http_client = (
@@ -92,7 +105,7 @@ class OllamaProvider:
                 f"OllamaProvider.{attribute} is not set; the request must provide "
                 f"the {capability} model explicitly (no environment fallback)."
             )
-        return model
+        return ollama_model_name(model)
 
     def _infer_embed_dim(self) -> int:
         return infer_embedding_dim(self.embed_model, self._last_embed_dim)
@@ -119,7 +132,7 @@ class OllamaProvider:
             try:
                 r = self._http_client.post(
                     url,
-                    json={"model": embed_model, "prompt": prompt},
+                    json={"model": embed_model, "prompt": prompt, **_keep_alive()},
                     timeout=timeout,
                 )
                 r.raise_for_status()
@@ -214,6 +227,7 @@ class OllamaProvider:
             messages=messages,
             options=chat_options,
         )
+        payload.update(_keep_alive())
 
         def _sleep_backoff(attempt: int) -> None:
             if backoff <= 0:
@@ -306,7 +320,12 @@ class OllamaProvider:
             try:
                 r2 = self._http_client.post(
                     candidate,
-                    json={"model": rag_model, "prompt": prompt, "stream": False},
+                    json={
+                        "model": rag_model,
+                        "prompt": prompt,
+                        "stream": False,
+                        **_keep_alive(),
+                    },
                     timeout=timeout,
                 )
                 if r2.ok:
@@ -343,6 +362,7 @@ class OllamaProvider:
         jitter = chat_options.jitter
         payload = {
             "model": vision_model,
+            **_keep_alive(),
             "messages": self._build_vision_messages(
                 system=system,
                 prompt=prompt,

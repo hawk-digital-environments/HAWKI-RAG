@@ -143,6 +143,8 @@ def test_single_implementation_per_retrieval_adapter() -> None:
         "neo4j_reader.py",
         "reranker_client.py",
         "external_reranker.py",
+        "reranker_documents.py",
+        "reranker_factory.py",
     }
     actual = {
         f.name for f in adapters_dir.iterdir() if f.is_file() and f.suffix == ".py"

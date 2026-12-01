@@ -16,6 +16,8 @@ COPY python_rag/pyproject.toml python_rag/uv.lock ./
 
 FROM python-builder-base AS workflow-builder
 
+COPY python_rag/packages/model_providers/pyproject.toml python_rag/packages/model_providers/README.md packages/model_providers/
+COPY python_rag/packages/model_providers/src packages/model_providers/src
 COPY python_rag/packages/contracts/pyproject.toml python_rag/packages/contracts/README.md packages/contracts/
 COPY python_rag/packages/contracts/src packages/contracts/src
 COPY python_rag/services/hawki_workflow_worker/pyproject.toml python_rag/services/hawki_workflow_worker/README.md services/hawki_workflow_worker/

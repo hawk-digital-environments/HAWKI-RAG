@@ -41,12 +41,21 @@ COPY python_rag/packages/vector_store/pyproject.toml python_rag/packages/vector_
 COPY python_rag/packages/vector_store/src ../python_rag/packages/vector_store/src
 COPY python_rag/packages/retrieval/pyproject.toml python_rag/packages/retrieval/README.md ../python_rag/packages/retrieval/
 COPY python_rag/packages/retrieval/src ../python_rag/packages/retrieval/src
+COPY python_rag/packages/reranking/pyproject.toml ../python_rag/packages/reranking/pyproject.toml
+COPY python_rag/packages/reranking/src ../python_rag/packages/reranking/src
 COPY python_rag/packages/workflow_control/pyproject.toml python_rag/packages/workflow_control/README.md ../python_rag/packages/workflow_control/
 COPY python_rag/packages/workflow_control/src ../python_rag/packages/workflow_control/src
 COPY python_backend/src ./src
 
+ARG RAG_BACKEND_RERANKER_EXTRA=""
 RUN --mount=type=cache,id=rawki-uv,target=/root/.cache/uv,sharing=locked \
-    uv sync --frozen --no-dev --no-editable \
+    set --; \
+    case "$RAG_BACKEND_RERANKER_EXTRA" in \
+        "") ;; \
+        local-reranker-cpu|local-reranker-gpu) set -- --extra "$RAG_BACKEND_RERANKER_EXTRA" ;; \
+        *) echo "Unsupported local reranker extra" >&2; exit 1 ;; \
+    esac; \
+    uv sync --frozen --no-dev --no-editable "$@" \
     && find .venv -depth -type d \( -name __pycache__ -o -name .pytest_cache -o -name tests -o -name test -o -name build -o -name dist -o -name '*.egg-info' \) -exec rm -rf '{}' + \
     && find .venv -type f \( -name '*.pyc' -o -name '*.pyo' \) -delete
 

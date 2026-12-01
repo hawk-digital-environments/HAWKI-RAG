@@ -193,7 +193,9 @@ def create_app(
     )
     resolved_query_dependencies = query_dependencies
     if resolved_query_settings is not None and resolved_query_dependencies is None:
-        resolved_query_dependencies = build_query_dependencies()
+        resolved_query_dependencies = build_query_dependencies(
+            reranker_mode=resolved_query_settings.reranker
+        )
 
     resolved_workflow_control = workflow_control
     control_secret = (
@@ -318,6 +320,15 @@ def create_app(
                 raise RuntimeError(
                     "Backend schema readiness failed before cleanup startup"
                 ) from None
+        if resolved_query_dependencies is not None:
+            warm_reranker = resolved_query_dependencies.warm_local_reranker
+            if warm_reranker is not None:
+                try:
+                    await asyncio.to_thread(warm_reranker)
+                except Exception as exc:
+                    raise RuntimeError(
+                        f"Local reranker startup failed ({type(exc).__name__})"
+                    ) from None
         if (
             resolved_dataset_service is not None
             and os.environ.get("RAG_BACKEND_DATASET_CLEANUP_ENABLED", "true").lower()

@@ -8,12 +8,14 @@ import logging
 from temporalio.client import Client
 from temporalio.worker import Worker
 
+from hawki_workflow_worker import model_warmup
 from hawki_workflow_worker.settings import WorkflowWorkerSettings
 from hawki_workflow_worker.workflows import (
     IngestSourceWorkflow,
     IngestTextWorkflow,
     DeleteManagedDocumentWorkflow,
 )
+from hawki_workflow_worker.workflows.model_warmup import ModelWarmupWorkflow
 
 
 async def run_worker(settings: WorkflowWorkerSettings | None = None) -> None:
@@ -31,8 +33,11 @@ async def run_worker(settings: WorkflowWorkerSettings | None = None) -> None:
             IngestSourceWorkflow,
             IngestTextWorkflow,
             DeleteManagedDocumentWorkflow,
+            ModelWarmupWorkflow,
         ],
+        activities=[model_warmup.warm_model, model_warmup.warm_retrieval],
     )
+    await model_warmup.bootstrap(client, resolved_settings.workflow_task_queue)
     await worker.run()
 
 

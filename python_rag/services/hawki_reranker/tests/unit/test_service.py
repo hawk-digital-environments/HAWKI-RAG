@@ -44,6 +44,22 @@ def test_health_does_not_invoke_the_model(
     assert model.calls == []
 
 
+def test_preload_runs_synthetic_inference_when_enabled(
+    monkeypatch, asgi_test_client_class
+):
+    calls = []
+
+    class Model(main.LazyCrossEncoder):
+        def predict(self, pairs):
+            calls.extend(pairs)
+            return [0.7]
+
+    monkeypatch.setenv("HAWKI_RERANKER_PRELOAD", "true")
+    response = asgi_test_client_class(create_app(model_factory=Model)).get("/health")
+    assert response.json() == {"ok": True}
+    assert calls == [["warmup query", "warmup document"]]
+
+
 def test_rerank_preserves_document_indices_and_applies_top_n(
     asgi_test_client_class: type[Any],
 ) -> None:

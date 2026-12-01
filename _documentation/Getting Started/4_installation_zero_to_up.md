@@ -12,5 +12,6 @@
    registered service JWT on `GET /v1/query/datasets`. Verify live readiness
    from within the backend container.
 
-Use images from the same release in production. Compose can connect to a
-LiteLLM gateway, but the live model readiness probe checks Ollama inventories.
+Use images from the same release in production. To use an independently
+managed LiteLLM proxy, configure its URL, key, and model aliases. See
+[external model endpoints](../Operations/python_runtime.md#external-model-endpoints).

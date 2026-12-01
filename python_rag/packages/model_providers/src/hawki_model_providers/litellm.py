@@ -5,13 +5,14 @@ from __future__ import annotations
 import math
 import os
 import re
-from typing import Any, Protocol, cast
-from urllib.parse import urlsplit
+from collections.abc import Mapping
+from contextlib import nullcontext
+from typing import Any, Protocol
+from urllib.parse import SplitResult, urlsplit
 
 import requests
 
 
-_DEFAULT_BASE_URL = "http://litellm:4000/v1"
 _DEFAULT_CHAT_MODEL = "hawki-chat"
 _DEFAULT_EMBED_MODEL = "hawki-embedding"
 _DEFAULT_VISION_MODEL = "hawki-vision"
@@ -43,11 +44,39 @@ class _LiteLLMHTTPClient(Protocol):
     ) -> _LiteLLMHTTPResponse: ...
 
 
-def _required_setting(name: str, default: str) -> str:
-    value = str(os.environ.get(name, default) or "").strip()
-    if not value:
-        raise LiteLLMConfigurationError(f"{name} must be a non-empty value.")
-    return value
+def _origin(url: SplitResult) -> tuple[str, str | None, int]:
+    port = url.port
+    if port is None:
+        port = 443 if url.scheme == "https" else 80
+    return url.scheme, url.hostname, port
+
+
+class _LiteLLMSession(requests.Session):
+    def __init__(self) -> None:
+        super().__init__()
+        self.max_redirects = 5
+
+    def rebuild_auth(
+        self, prepared_request: requests.PreparedRequest, response: requests.Response
+    ) -> None:
+        # Requests resolves the redirect URL before rebuilding auth and sending it.
+        try:
+            previous = urlsplit(response.request.url)
+            target = urlsplit(prepared_request.url)
+            same_origin = _origin(previous) == _origin(target)
+        except ValueError:
+            raise requests.exceptions.InvalidURL(
+                "Invalid LiteLLM redirect URL"
+            ) from None
+        if (
+            not same_origin
+            or target.username is not None
+            or target.password is not None
+        ):
+            raise requests.RequestException(
+                "LiteLLM redirect must stay on its original origin"
+            )
+        super().rebuild_auth(prepared_request, response)
 
 
 def _positive_float_setting(name: str, default: float) -> float:
@@ -68,14 +97,18 @@ def _optional_shared_timeout() -> float | None:
     return _positive_float_setting("LITELLM_TIMEOUT", 120.0)
 
 
-def _normalize_base_url(raw_url: str) -> str:
-    base_url = raw_url.strip().rstrip("/")
+def load_litellm_endpoint(env: Mapping[str, str] | None = None) -> tuple[str, str]:
+    """Return the configured OpenAI-compatible API base and optional bearer key."""
+    source = os.environ if env is None else env
+    base_url = source.get("LITELLM_API_URL", "").strip().rstrip("/")
+    if not base_url:
+        raise LiteLLMConfigurationError("LITELLM_API_URL is required for LiteLLM.")
     parsed = urlsplit(base_url)
-    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
         raise LiteLLMConfigurationError(
             "LITELLM_API_URL must be an absolute http:// or https:// URL."
         )
-    if parsed.username or parsed.password:
+    if parsed.username is not None or parsed.password is not None:
         raise LiteLLMConfigurationError(
             "LITELLM_API_URL must not contain credentials; use LITELLM_API_KEY instead."
         )
@@ -83,7 +116,7 @@ def _normalize_base_url(raw_url: str) -> str:
         raise LiteLLMConfigurationError(
             "LITELLM_API_URL must not contain a query string or fragment."
         )
-    return base_url
+    return base_url, source.get("LITELLM_API_KEY", "").strip()
 
 
 def _temperature(value: float | None, default: float) -> float:
@@ -218,15 +251,9 @@ class LiteLLMProvider:
     """Provide HAWKI's model interface through a LiteLLM proxy."""
 
     def __init__(self, *, http_client: _LiteLLMHTTPClient | None = None) -> None:
-        self._http_client = (
-            cast(_LiteLLMHTTPClient, requests) if http_client is None else http_client
-        )
-        self.base = _normalize_base_url(
-            _required_setting("LITELLM_API_URL", _DEFAULT_BASE_URL)
-        )
-        self.key = str(os.environ.get("LITELLM_API_KEY", "") or "").strip()
-        # Model selection is request-scoped: apply_provider_overrides injects
-        # the dataset-pinned models from Laravel before any call is made.
+        self._http_client = http_client
+        self.base, self.key = load_litellm_endpoint()
+        # The caller supplies the authorized models before the first request.
         self.rag_model: str | None = None
         self.embed_model: str | None = None
         self.vision_model: str | None = None
@@ -405,12 +432,18 @@ class LiteLLMProvider:
             headers["Authorization"] = f"Bearer {self.key}"
 
         try:
-            response = self._http_client.post(
-                f"{self.base}/{endpoint.lstrip('/')}",
-                json=payload,
-                headers=headers,
-                timeout=timeout,
+            client = (
+                _LiteLLMSession()
+                if self._http_client is None
+                else nullcontext(self._http_client)
             )
+            with client as http_client:
+                response = http_client.post(
+                    f"{self.base}/{endpoint.lstrip('/')}",
+                    json=payload,
+                    headers=headers,
+                    timeout=timeout,
+                )
         except requests.Timeout as exc:
             detail = self._safe_detail(exc)
             raise RuntimeError(
@@ -455,4 +488,4 @@ class LiteLLMProvider:
         return detail[:500]
 
 
-__all__ = ["LiteLLMConfigurationError", "LiteLLMProvider"]
+__all__ = ["LiteLLMConfigurationError", "LiteLLMProvider", "load_litellm_endpoint"]

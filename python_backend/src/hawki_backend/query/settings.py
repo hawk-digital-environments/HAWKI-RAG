@@ -214,7 +214,7 @@ def load_query_settings(
                 "RAG_BACKEND_QUERY_DATASETS must be absent in database dataset mode"
             )
         datasets = {}
-    models = _models(source)
+    models = load_query_models(source)
     if dataset_scope_resolver is None:
         _require_models_for_datasets(datasets, models)
 
@@ -384,7 +384,7 @@ def _datasets(source: Mapping[str, str]) -> Mapping[str, DatasetScope]:
     return datasets
 
 
-def _models(source: Mapping[str, str]) -> Mapping[str, ProviderModels]:
+def load_query_models(source: Mapping[str, str]) -> Mapping[str, ProviderModels]:
     """Parse and validate the server-owned provider model registry."""
 
     raw = source.get(_env_name("MODELS"))
@@ -602,5 +602,6 @@ __all__ = [
     "ProviderModels",
     "QueryConfigurationError",
     "QuerySettings",
+    "load_query_models",
     "load_query_settings",
 ]

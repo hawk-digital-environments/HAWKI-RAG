@@ -14,7 +14,7 @@ separate runtime login with only the grants verified by readiness. Keep the
 migration DSN outside the application environment. For local provisioning,
 `make migrate-core` uses the migration DSN supplied by the operator.
 
-Keep deployment values in the untracked project `.env` and provider fragments.
+Keep deployment values in the untracked project `.env` and addon fragments.
 The tracked files under `docker/env/` and `_docker_production/env/` apply service
 defaults, private routes, and safeguards. Production uses these files to pass
 each service only its required settings. Compose resolves substitutions in the
@@ -82,8 +82,50 @@ settings to the configured environment before startup.
 
 Use images from the same release. Provision the database roles and
 credentials and apply the migration through the approved schema rollout
-procedure before startup. Live model readiness currently checks Ollama
-inventories. A LiteLLM deployment requires a reviewed provider-specific probe.
+procedure before startup.
+
+The Ollama and GPU addon grants FastAPI access to an NVIDIA device. To run
+`RERANKER_PROVIDER=local` on that device, set `RAG_BACKEND_IMAGE` to the
+published backend image built with `RAG_BACKEND_RERANKER_EXTRA=local-reranker-gpu`.
+The addon uses the image selected by the operator.
+
+## External model endpoints
+
+RAWKI connects to an independently managed LiteLLM proxy. Set `LITELLM_API_URL`
+to its OpenAI-compatible API base, usually ending in `/v1`, and set
+`LITELLM_API_KEY` to the issued bearer key. The address must be reachable from
+each client container. Use the proxy's exact aliases in
+`RAG_BACKEND_QUERY_MODELS` and `RAG_BACKEND_DATASET_EMBEDDING_MODEL` when
+configuring the `litellm` provider. Existing datasets keep their embedding model.
+
+Live readiness checks the Ollama `/tags` and LiteLLM `/models` inventories for
+the configured providers. It verifies chat and vision models and active dataset
+embedding models. The inventory check makes no inference requests.
+
+To start a development stack with external model endpoints, set the provider,
+aliases, and credentials in the project environment, then run:
+
+```sh
+make up-core WITH_OLLAMA=0
+make health WITH_OLLAMA=0
+```
+
+For `make up-core-local`, rerun `scripts/provision_local_api.py` after changing
+model settings to update the generated local backend configuration. The Make
+targets keep local Ollama enabled by default. With `WITH_OLLAMA=0`, they apply
+`docker-compose.external-models.yml` after the other overlays and omit local
+Ollama startup and model pulls. The external model overlay can also be used
+directly with Compose. For remote Ollama, set `OLLAMA_API_URL` to its `/api`
+endpoint. SDK reranking uses its own
+[reranking settings](5_environment_db_queue.md#reranking).
+
+To serve Ollama and LiteLLM datasets in the same deployment, register chat and
+vision aliases for both providers in `RAG_BACKEND_QUERY_MODELS`. Each query
+selects the generation models registered for its dataset's embedding provider.
+Set `RAG_BACKEND_DATASET_EMBEDDING_PROVIDER` and
+`RAG_BACKEND_DATASET_EMBEDDING_MODEL` for new datasets. Reindex before switching
+the embedding model or serving stack for existing vectors, even when the new
+model has the same vector dimension.
 
 ## Historical evidence and reservations
 

@@ -1,5 +1,6 @@
 """External capabilities required by authorized query execution."""
 
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from hawki_rag_retrieval.ports import (
@@ -18,6 +19,7 @@ class QueryDependencies:
     graph_search: GraphSearchPort
     resolve_model_provider: ModelProviderResolver
     rerank_hits: RerankHitsPort
+    warm_local_reranker: Callable[[], None] | None = None
 
 
 __all__ = ["QueryDependencies"]

@@ -19,12 +19,15 @@ def signed(env, kind, payload):
     signature = hmac.new(
         b"url-test-secret", stamp.encode() + b"." + raw, hashlib.sha256
     ).hexdigest()
-    # Match the locked httpx 0.27 JSON serialization exactly.
     return request(
         env,
         "/internal/url-ingestion/" + kind,
-        payload,
-        headers={"X-Hawki-Timestamp": stamp, "X-Hawki-Signature": "v1=" + signature},
+        content=raw,
+        headers={
+            "Content-Type": "application/json",
+            "X-Hawki-Timestamp": stamp,
+            "X-Hawki-Signature": "v1=" + signature,
+        },
     )
 
 

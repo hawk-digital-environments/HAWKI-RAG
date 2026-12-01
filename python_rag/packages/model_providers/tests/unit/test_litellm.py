@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import json
 import os
 import unittest
 from typing import Any
 from unittest.mock import patch
 
+import pytest
 import requests
 
 
@@ -76,8 +78,113 @@ def _configured(provider: Any) -> Any:
     return provider
 
 
+@pytest.fixture
+def mock_litellm_session(monkeypatch):
+    from hawki_model_providers.litellm import LiteLLMProvider
+
+    for key, value in _provider_env(
+        LITELLM_API_URL="https://gateway.invalid/v1"
+    ).items():
+        monkeypatch.setenv(key, value)
+
+    def install(respond):
+        def send(_adapter, request, **kwargs):
+            status, headers, payload = respond(request, kwargs)
+            result = requests.Response()
+            result.status_code = status
+            result.url = request.url
+            result.request = request
+            result.headers.update(headers)
+            result._content = json.dumps(payload).encode()
+            result._content_consumed = True
+            return result
+
+        monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", send)
+        return _configured(LiteLLMProvider())
+
+    return install
+
+
+@pytest.mark.parametrize("status", [301, 302, 307, 308])
+def test_embeddings_keep_trusted_redirect_behavior(mock_litellm_session, status):
+    seen = []
+
+    def respond(request, kwargs):
+        seen.append((request, kwargs["timeout"]))
+        if len(seen) == 1:
+            return status, {"Location": "https://gateway.invalid:443/embed"}, {}
+        return 200, {}, {"data": [{"embedding": [1.0, 2.0]}]}
+
+    assert mock_litellm_session(respond).embed("sample text") == [1.0, 2.0]
+    assert len(seen) == 2
+    original, redirected = (request for request, _ in seen)
+    assert original.url == "https://gateway.invalid/v1/embeddings"
+    assert redirected.url == "https://gateway.invalid:443/embed"
+    assert all(timeout == 7 for _, timeout in seen)
+    assert redirected.headers["Authorization"] == original.headers["Authorization"]
+    if status in {307, 308}:
+        assert redirected.method == "POST"
+        assert redirected.body == original.body
+    else:
+        assert redirected.method == "GET"
+        assert redirected.body is None
+
+
+@pytest.mark.parametrize("operation", ["embed", "chat"])
+@pytest.mark.parametrize(
+    "target",
+    [
+        "https://other.invalid/destination",
+        "//other.invalid/destination",
+        "http://gateway.invalid/destination",
+        "https://gateway.invalid:444/destination",
+        "https://user@gateway.invalid/destination",
+    ],
+)
+def test_litellm_refuses_untrusted_redirects(mock_litellm_session, operation, target):
+    seen = []
+
+    def respond(request, _kwargs):
+        seen.append(request)
+        return 307, {"Location": target}, {}
+
+    provider = mock_litellm_session(respond)
+    with pytest.raises(RuntimeError, match="must stay on its original origin") as error:
+        if operation == "embed":
+            provider.embed("sample text")
+        else:
+            provider.chat("sample system", [])
+    assert "test-secret-key" not in str(error.value)
+    assert len(seen) == 1
+    assert seen[0].url.startswith("https://gateway.invalid/v1/")
+
+
+def test_litellm_redirect_limit_applies_to_generation(mock_litellm_session):
+    seen = []
+
+    def respond(request, _kwargs):
+        seen.append(request)
+        return 308, {"Location": "/v1/chat/completions"}, {}
+
+    with pytest.raises(RuntimeError, match="Exceeded 5 redirects"):
+        mock_litellm_session(respond).chat("sample system", [])
+    assert len(seen) == 6
+
+
 class LiteLLMProviderTests(unittest.TestCase):
     """Verify LiteLLM remains explicit, validates responses, and never exposes credentials."""
+
+    def test_litellm_requires_an_explicit_proxy_url(self) -> None:
+        from hawki_model_providers.litellm import (
+            LiteLLMConfigurationError,
+            LiteLLMProvider,
+        )
+
+        with patch.dict(os.environ, {}, clear=True):
+            with self.assertRaisesRegex(
+                LiteLLMConfigurationError, "LITELLM_API_URL is required"
+            ):
+                LiteLLMProvider()
 
     def test_factory_selects_litellm_without_changing_ollama(self) -> None:
         from hawki_model_providers.factory import create_model_provider

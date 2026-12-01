@@ -85,3 +85,10 @@ Query execution, semantic/lexical fusion, graph retrieval, reranking, context
 assembly, and answer generation. Concrete Qdrant, Neo4j, and reranker adapters.
 Retrieval core contains no HTTP dependency; it exports one typed query use case
 and ports for model, vector, graph, and reranker capabilities.
+
+### `reranking/`
+
+The [reranking clients](reranking/README.md) execute LiteLLM SDK or local
+CrossEncoder inference. The retrieval package owns candidate selection and
+score blending. The [benchmarks](../benchmarks/rerank/README.md) use the same
+clients for fixed-pool quality and latency measurements.

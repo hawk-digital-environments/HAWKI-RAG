@@ -61,6 +61,12 @@ jobs:
           --package hawki-scraper-worker
           --package hawki-converter-worker
           --package hawki-indexer-worker
+          --package hawki-rag-retrieval
+          --package hawki-workflow-control
+
+      - name: Install evaluation tools
+        working-directory: python_rag
+        run: uv sync --frozen --only-group evaluation --inexact
 
       - name: Install the isolated CPU reranker environment
         working-directory: python_rag
@@ -102,8 +108,8 @@ jobs:
       - name: Verify Python formatting and linting
         working-directory: python_rag
         run: |
-          uv run --frozen --only-group lint ruff format --check packages services tests
-          uv run --frozen --only-group lint ruff check packages services tests
+          uv run --frozen --only-group lint ruff format --check packages services tests benchmarks
+          uv run --frozen --only-group lint ruff check packages services tests benchmarks
 
       - name: Run deterministic tests
         working-directory: python_rag
@@ -111,6 +117,13 @@ jobs:
           PYTEST_DISABLE_PLUGIN_AUTOLOAD: "1"
         run: >-
           uv run --frozen --no-sync pytest -c pytest.ini -m "not integration"
+
+      - name: Run reranker benchmark and evaluation tests
+        working-directory: python_rag
+        env:
+          PYTEST_DISABLE_PLUGIN_AUTOLOAD: "1"
+          PYTHONPATH: benchmarks/rerank
+        run: uv run --frozen --no-sync pytest -c pytest.ini benchmarks/rerank
 
       - name: Run reranker service tests in its isolated environment
         working-directory: python_rag
@@ -124,4 +137,6 @@ jobs:
       - name: Validate Compose model
         env:
           RAG_COMPOSE_ENV_FILE: .env.example
-        run: docker compose --env-file .env.example config --quiet
+        run: |
+          docker compose --env-file .env.example config --quiet
+          docker compose --env-file .env.example -f docker-compose.yml -f docker-compose.external-models.yml config --quiet

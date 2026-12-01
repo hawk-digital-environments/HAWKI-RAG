@@ -6,6 +6,7 @@ import asyncio
 import inspect
 import json
 import os
+from dataclasses import replace
 from datetime import datetime, timezone
 from typing import Any
 
@@ -42,6 +43,111 @@ from hawki_rag_retrieval.errors import (
     UnsupportedModelProviderError,
 )
 
+
+@pytest.mark.parametrize(
+    "scenario",
+    ["primary", "fallback", "both_fail", "auth_error", "no_fallback", "disabled"],
+)
+def test_authenticated_query_uses_sdk_with_authorized_metadata_scope(
+    monkeypatch, scenario: str
+) -> None:
+    from hawki_reranking.litellm_reranker import litellm
+    from litellm.types.rerank import RerankResponse
+    from hawki_rag_retrieval import composition
+
+    primary = "litellm_proxy/primary"
+    secondary = "litellm_proxy/secondary"
+    for key, value in {
+        "RERANKER_PROVIDER": "litellm",
+        "RERANKER_MODEL": primary,
+        "RERANKER_FALLBACK_MODEL": "none" if scenario == "no_fallback" else secondary,
+        "LITELLM_PROXY_API_BASE": "https://gateway.example.invalid/v1/",
+        "LITELLM_PROXY_API_KEY": "test-key",
+    }.items():
+        monkeypatch.setenv(key, value)
+
+    calls = []
+
+    def rerank(**kwargs):
+        calls.append(kwargs)
+        model = kwargs["model"]
+        if scenario == "auth_error":
+            raise litellm.AuthenticationError("unauthorized", "litellm_proxy", model)
+        if scenario == "both_fail" or (
+            scenario in {"fallback", "no_fallback"} and model == primary
+        ):
+            raise litellm.APIConnectionError("offline", "litellm_proxy", model)
+        return RerankResponse(
+            results=[
+                {"index": 1, "relevance_score": 0.9},
+                {"index": 0, "relevance_score": 0.1},
+            ]
+        )
+
+    monkeypatch.setattr(litellm, "rerank", rerank)
+    first = _semantic_hit()
+    first["payload"]["metadata"] = {"year": 2025}
+    second = {
+        "id": "point-2",
+        "score": 0.8,
+        "payload": {
+            **first["payload"],
+            "doc_id": "doc-second",
+            "content": "The policy is in the index.",
+        },
+    }
+    vectors = _RecordingVectorSearch([first, second])
+    graph = _RecordingGraphSearch()
+    monkeypatch.setattr(composition, "QdrantReader", lambda: vectors)
+    monkeypatch.setattr(composition, "create_model_provider", lambda _: _FakeProvider())
+    monkeypatch.setattr(composition, "Neo4jReader", lambda: graph)
+
+    def app(principal):
+        return create_app(
+            authenticator=_FakeAuthenticator(principal),
+            grant_reader=InMemoryGrantReader([_grant()]),
+            query_settings=replace(
+                _query_settings(graph_enabled=True, namespace=_NAMESPACE),
+                reranker="none" if scenario == "disabled" else "external",
+                reranker_mix_mode=True,
+                reranker_mix_weight=0.25,
+            ),
+        )
+
+    metadata = {"field": "year", "op": "eq", "value": 2025}
+    body = _body(fast_mode=False, metadata_filters=metadata)
+    assert _post_json(app(_principal()), body, token=None).status_code == 401
+    assert _post_json(app(_principal(tenant_id="foreign")), body).status_code == 404
+    assert not calls and not vectors.selected_collections
+
+    response = _post_json(app(_principal()), body)
+    assert response.status_code == 200, response.text
+    filters = vectors.search_calls[0]["filters"]
+    assert filters.matches == {"dataset_id": _DATASET}
+    assert filters.metadata.model_dump() == metadata
+    assert _COLLECTION in vectors.selected_collections
+    assert not graph.structural_calls and not graph.fact_calls
+    doc_ids = [hit["payload"]["doc_id"] for hit in response.json()["hits"]]
+    if scenario in {"primary", "fallback"}:
+        assert doc_ids == ["doc-second", "doc-semantic"]
+    else:
+        assert doc_ids == ["doc-semantic", "doc-second"]
+    expected_models = {
+        "fallback": [primary, secondary],
+        "both_fail": [primary, secondary],
+        "disabled": [],
+    }
+    assert [call["model"] for call in calls] == expected_models.get(scenario, [primary])
+    for call in calls:
+        assert call["api_base"] == "https://gateway.example.invalid"
+        assert call["api_key"] == "test-key"
+        assert call["top_n"] == 2
+        assert call["documents"] == [
+            first["payload"]["content"],
+            second["payload"]["content"],
+        ]
+
+
 _DATASET = "dataset-a"
 _COLLECTION = "hawki_dataset_a"
 _NAMESPACE = "secret-namespace"
@@ -49,6 +155,49 @@ _PROVIDER = "ollama"
 _CHAT_MODEL = "llama3.1"
 _VISION_MODEL = "llava"
 _EMBEDDING_MODEL = "bge-m3"
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_local_reranker_preloads_only_when_enabled(monkeypatch, enabled: bool) -> None:
+    from hawki_rag_retrieval import composition
+    from hawki_reranking import local_reranker
+
+    loads = []
+    queries = []
+
+    class Model:
+        def predict(self, pairs):
+            queries.extend(query for query, _ in pairs)
+            return [0.8] * len(pairs)
+
+    def load(name):
+        loads.append(name)
+        return Model()
+
+    monkeypatch.setenv("RERANKER_PROVIDER", "local")
+    monkeypatch.setenv("RAG_RERANKER_MODEL", "synthetic-model")
+    monkeypatch.setattr(local_reranker, "_create_cross_encoder", load)
+    monkeypatch.setattr(
+        composition, "QdrantReader", lambda: _RecordingVectorSearch([_semantic_hit()])
+    )
+    monkeypatch.setattr(composition, "create_model_provider", lambda _: _FakeProvider())
+    monkeypatch.setattr(composition, "Neo4jReader", _RecordingGraphSearch)
+    app = create_app(
+        authenticator=_FakeAuthenticator(_principal()),
+        grant_reader=InMemoryGrantReader([_grant()]),
+        query_settings=replace(
+            _query_settings(), reranker="external" if enabled else "none"
+        ),
+    )
+
+    async def serve():
+        async with app.router.lifespan_context(app):
+            assert queries == (["RAWKI readiness"] if enabled else [])
+            return await _post(app, body=_body())
+
+    assert asyncio.run(serve()).status_code == 200
+    assert loads == (["synthetic-model"] if enabled else [])
+    assert queries == (["RAWKI readiness", "What is the answer?"] if enabled else [])
 
 
 def _principal(

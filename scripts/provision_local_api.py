@@ -162,6 +162,33 @@ def env_value(value):
     return "'" + str(value).replace("\\", "\\\\").replace("'", "\\'") + "'"
 
 
+def _model_settings(base: dict[str, str]) -> dict[str, str]:
+    query_models = base.get("RAG_BACKEND_QUERY_MODELS")
+    if query_models is None:
+        query_models = json.dumps(
+            {
+                "ollama": {
+                    "chat_model": base["OLLAMA_RAG_MODEL"],
+                    "vision_model": base["OLLAMA_VISION_MODEL"],
+                }
+            },
+            separators=(",", ":"),
+        )
+    provider = base.get("RAG_BACKEND_DATASET_EMBEDDING_PROVIDER", "ollama")
+    embedding_model = base.get("RAG_BACKEND_DATASET_EMBEDDING_MODEL")
+    if embedding_model is None and provider == "ollama":
+        embedding_model = base["OLLAMA_EMBED_MODEL"]
+    if not embedding_model:
+        raise ValueError(
+            "Set RAG_BACKEND_DATASET_EMBEDDING_MODEL for local development"
+        )
+    return {
+        "RAG_BACKEND_QUERY_MODELS": query_models,
+        "RAG_BACKEND_DATASET_EMBEDDING_PROVIDER": provider,
+        "RAG_BACKEND_DATASET_EMBEDDING_MODEL": embedding_model,
+    }
+
+
 def main():
     if os.environ.get("DOCKER_HOST") and not os.environ["DOCKER_HOST"].startswith(
         "unix://"
@@ -178,6 +205,7 @@ def main():
         raise ValueError(
             "The existing local Postgres configuration must be unambiguous"
         )
+    model_settings = _model_settings(base)
     (ROOT / ".secrets").mkdir(exist_ok=True, mode=0o700)
     (ROOT / ".secrets").chmod(0o700)
     MATERIAL.mkdir(exist_ok=True, mode=0o755)
@@ -233,23 +261,13 @@ def main():
         "RAG_BACKEND_AUTH_JWKS_TIMEOUT_SECONDS": "3",
         "RAG_BACKEND_AUTH_JWKS_MAX_BYTES": "524288",
         "RAG_BACKEND_READINESS_JWKS_KEY_ID": KID,
-        "RAG_BACKEND_QUERY_MODELS": json.dumps(
-            {
-                "ollama": {
-                    "chat_model": base["OLLAMA_RAG_MODEL"],
-                    "vision_model": base["OLLAMA_VISION_MODEL"],
-                }
-            },
-            separators=(",", ":"),
-        ),
+        **model_settings,
         "RAG_BACKEND_QUERY_RERANKER": base.get(
             "RAG_BACKEND_QUERY_RERANKER", "external"
         ),
         "RAG_BACKEND_QUERY_RERANK_TOP_N": base.get(
             "RAG_BACKEND_QUERY_RERANK_TOP_N", "20"
         ),
-        "RAG_BACKEND_DATASET_EMBEDDING_PROVIDER": "ollama",
-        "RAG_BACKEND_DATASET_EMBEDDING_MODEL": base["OLLAMA_EMBED_MODEL"],
         "RAG_BACKEND_TEXT_INGESTION_QDRANT_URL": base["QDRANT_HTTP_URL"],
         "RAG_BACKEND_TEXT_INGESTION_QDRANT_API_KEY": base.get("QDRANT_API_KEY", ""),
         "NEO4J_DATABASE": base.get("NEO4J_DATABASE") or "neo4j",
@@ -289,9 +307,7 @@ def main():
     print("Resolved backend runtime DSN: present")
     print(
         "Configured backend variable names: "
-        + ", ".join(
-            sorted(name for name in values if name.startswith("RAG_BACKEND_"))
-        )
+        + ", ".join(sorted(name for name in values if name.startswith("RAG_BACKEND_")))
     )
 
 

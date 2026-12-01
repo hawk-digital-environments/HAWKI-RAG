@@ -26,6 +26,7 @@ BUILD_STACK ?= 1
 HOST_OS := $(shell uname -s)
 BASE_COMPOSE_FILE ?= docker-compose.yml
 GPU_OVERRIDE_COMPOSE ?= docker-compose-gpu-override.yml
+EXTERNAL_MODELS_COMPOSE ?= docker-compose.external-models.yml
 LOCAL_OVERRIDE_COMPOSE ?= docker-compose.local.yml
 COMPOSE_FILE_SEP ?= :
 PYTHON_UV_CACHE ?= /tmp/rawki-uv-cache
@@ -34,10 +35,14 @@ PYTHON_DATA_PLANE_PACKAGES := \
 	--package hawki-workflow-worker \
 	--package hawki-scraper-worker \
 	--package hawki-converter-worker \
-	--package hawki-indexer-worker
+	--package hawki-indexer-worker \
+	--package hawki-rag-retrieval \
+	--package hawki-workflow-control
 
 # Ollama acceleration policy: auto (default), 1 (force GPU), or 0 (force CPU).
 USE_OLLAMA_GPU ?= auto
+# Use external model endpoints without starting the local Ollama service.
+WITH_OLLAMA ?= 1
 CORE_PROFILES_BASE ?=
 
 ifeq ($(USE_OLLAMA_GPU),auto)
@@ -58,19 +63,27 @@ FILE_CONVERTER_PROJECT ?= hawki-toolkit-file-converter
 
 # Derived Compose suffixes and profiles.
 CORE_GPU_COMPOSE_SUFFIX :=
+CORE_MODEL_COMPOSE_SUFFIX :=
 CORE_PROFILES := $(CORE_PROFILES_BASE)
+ifeq ($(WITH_OLLAMA),1)
+	CORE_OLLAMA_SERVICE := $(OLLAMA_SERVICE)
+else ifeq ($(WITH_OLLAMA),0)
+	CORE_MODEL_COMPOSE_SUFFIX := $(COMPOSE_FILE_SEP)$(EXTERNAL_MODELS_COMPOSE)
+else
+$(error WITH_OLLAMA must be 0 or 1)
+endif
 
 ifeq ($(USE_OLLAMA_GPU),1)
 	CORE_GPU_COMPOSE_SUFFIX := $(COMPOSE_FILE_SEP)$(GPU_OVERRIDE_COMPOSE)
 	PYTHON_TORCH_EXTRA := gpu
-	GPU_MESSAGE := Ollama and reranker GPU acceleration enabled.
+	GPU_MESSAGE := GPU acceleration enabled for the selected services.
 else
 	PYTHON_TORCH_EXTRA := cpu
 	GPU_MESSAGE := CPU mode; NVIDIA Python packages are excluded.
 endif
 
-CORE_SERVER_COMPOSE_FILE_LIST := $(BASE_COMPOSE_FILE)$(CORE_GPU_COMPOSE_SUFFIX)
-CORE_LOCAL_COMPOSE_FILE_LIST := $(CORE_SERVER_COMPOSE_FILE_LIST)$(COMPOSE_FILE_SEP)$(LOCAL_OVERRIDE_COMPOSE)
+CORE_SERVER_COMPOSE_FILE_LIST := $(BASE_COMPOSE_FILE)$(CORE_GPU_COMPOSE_SUFFIX)$(CORE_MODEL_COMPOSE_SUFFIX)
+CORE_LOCAL_COMPOSE_FILE_LIST := $(BASE_COMPOSE_FILE)$(CORE_GPU_COMPOSE_SUFFIX)$(COMPOSE_FILE_SEP)$(LOCAL_OVERRIDE_COMPOSE)$(CORE_MODEL_COMPOSE_SUFFIX)
 COMPOSE_FILE_LIST ?= $(CORE_SERVER_COMPOSE_FILE_LIST)
 COMPOSE_PROFILES ?= $(CORE_PROFILES)
 PROFILE_MESSAGE ?= $(GPU_MESSAGE)
@@ -95,7 +108,7 @@ COMPOSE_CMD = $(COMPOSE_ENV_PREFIX) \
 # ==============================================================================
 
 .PHONY: help
-.PHONY: clean python-lock python-deps test-backend test-rag
+.PHONY: clean python-lock python-deps test-backend test-rag test-rerank-benchmarks
 .PHONY: network pull-core build-backend
 .PHONY: migrate-core
 .PHONY: _up-core up-core up-core-local up-core-server
@@ -154,7 +167,7 @@ network: ## Create the external network used by local workers and helper service
 	@docker network inspect hawki-network >/dev/null 2>&1 || docker network create hawki-network
 
 pull-core: ## Pull third-party runtime images used directly by the core stack.
-	@$(COMPOSE_CMD) pull postgres temporal neo4j $(OLLAMA_SERVICE)
+	@$(COMPOSE_CMD) pull postgres temporal neo4j $(CORE_OLLAMA_SERVICE)
 
 build-backend: ## Build the FastAPI backend image.
 	@$(COMPOSE_CMD) build rag_backend
@@ -183,12 +196,14 @@ _up-core: network
 		echo "Reusing existing development images (set BUILD_STACK=1 to rebuild them)."; \
 	fi
 	@echo "Starting the Python runtime; pre-provisioned schema, role and JWT readiness are required."
+ifeq ($(WITH_OLLAMA),1)
 	@$(COMPOSE_CMD) up -d --wait $(OLLAMA_SERVICE)
 	@echo "Ensuring Ollama models are pulled..."
 	@for model in bge-m3 llama3.1:8b llama3.2:1b qwen2.5vl:7b; do \
 		echo "Pulling $$model..."; \
 		$(COMPOSE_CMD) exec -T $(OLLAMA_SERVICE) ollama pull $$model || exit $$?; \
 	done
+endif
 	@for container in "$(FILE_CONVERTER_CONTAINER)"; do \
 		if docker container inspect "$$container" >/dev/null 2>&1; then \
 			docker network connect hawki-network "$$container" >/dev/null 2>&1 || true; \
@@ -263,7 +278,7 @@ health: ## Check required and optional containers plus service endpoints.
 	check_running rag_backend 1; \
 	check_running hawki_qdrant 1; \
 	check_running neo4j 1; \
-	check_running $(OLLAMA_CONTAINER) 1; \
+	if [ "$(WITH_OLLAMA)" = "1" ]; then check_running $(OLLAMA_CONTAINER) 1; fi; \
 	check_running rag_reranker 0; \
 	check_running "$$( $(COMPOSE_CMD) ps -q workflow_worker )" 1; \
 	check_running "$$( $(COMPOSE_CMD) ps -q scraper_worker )" 1; \
@@ -275,7 +290,7 @@ health: ## Check required and optional containers plus service endpoints.
 	check_exec "FastAPI readiness" rag_backend "python -m hawki_backend.readiness --live" 1; \
 	check_exec "Qdrant readyz" hawki_qdrant "curl -fsS http://localhost:6333/readyz" 1; \
 	check_exec "Neo4j browser" neo4j "wget --spider -q http://localhost:7474/browser" 1; \
-	check_exec "Ollama models" $(OLLAMA_CONTAINER) "ollama list" 1; \
+	if [ "$(WITH_OLLAMA)" = "1" ]; then check_exec "Ollama models" $(OLLAMA_CONTAINER) "ollama list" 1; fi; \
 	check_exec "Local reranker" rag_reranker "python -c 'import urllib.request; urllib.request.urlopen(\"http://localhost/health\", timeout=5).read()'" 0; \
 	check_exec "FastAPI HTTP" rag_backend "python -c 'import urllib.request; urllib.request.urlopen(\"http://127.0.0.1/v1/health\", timeout=5).read()'" 1; \
 	echo ""; \
@@ -296,7 +311,12 @@ test-backend: ## Run the Python API tests.
 	@cd python_backend && uv run --frozen pytest
 
 test-rag: ## Run deterministic Python worker/package tests.
-	@cd python_rag && uv run --frozen pytest -m "not integration"
+	@cd python_rag && UV_CACHE_DIR="$(PYTHON_UV_CACHE)" uv run --frozen --no-sync pytest -m "not integration"
+
+test-rerank-benchmarks: ## Run the synthetic reranking benchmark and evaluation tests.
+	@cd python_rag && UV_CACHE_DIR="$(PYTHON_UV_CACHE)" uv sync --frozen --group test --package hawki-rag-retrieval --inexact
+	@cd python_rag && UV_CACHE_DIR="$(PYTHON_UV_CACHE)" uv sync --frozen --only-group evaluation --inexact
+	@cd python_rag && UV_CACHE_DIR="$(PYTHON_UV_CACHE)" PYTHONPATH=benchmarks/rerank PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 LITELLM_LOCAL_MODEL_COST_MAP=True uv run --frozen --no-sync python -m pytest benchmarks/rerank
 
 
 # ==============================================================================
@@ -306,6 +326,12 @@ test-rag: ## Run deterministic Python worker/package tests.
 ##@ Models
 
 pull-models: ## Pull all local embedding, chat, and vision models into Ollama.
+	@if [ "$(WITH_OLLAMA)" = "0" ]; then \
+		echo "Local Ollama is disabled. Start it with make up-core WITH_OLLAMA=1."; exit 1; \
+	fi
+	@if ! $(COMPOSE_CMD) ps --status running --services $(OLLAMA_SERVICE) | grep -Fxq $(OLLAMA_SERVICE); then \
+		echo "Local Ollama is not running. Start it with make up-core WITH_OLLAMA=1."; exit 1; \
+	fi
 	@docker exec -it $(OLLAMA_CONTAINER) ollama pull bge-m3
 	@docker exec -it $(OLLAMA_CONTAINER) ollama pull llama3.1:8b
 	@docker exec -it $(OLLAMA_CONTAINER) ollama pull llama3.2:1b
@@ -318,7 +344,7 @@ pull-models: ## Pull all local embedding, chat, and vision models into Ollama.
 ##@ Logs
 
 logs-core: ## Follow logs for the complete core stack.
-	@$(COMPOSE_CMD) logs -f postgres temporal qdrant neo4j $(OLLAMA_SERVICE) rag_backend rag_reranker workflow_worker scraper_worker converter_worker indexer_worker
+	@$(COMPOSE_CMD) logs -f postgres temporal qdrant neo4j $(CORE_OLLAMA_SERVICE) rag_backend rag_reranker workflow_worker scraper_worker converter_worker indexer_worker
 
 # ==============================================================================
 # Stack shutdown and restart

@@ -40,6 +40,11 @@ example, `generate=false` applies to one query, while `RAG_GENERATE_ANSWER` cont
 the service's generation capability. See
 [Runtime options and system configuration](../Operations/5_environment_db_queue.md#runtime-options-and-system-configuration).
 
+The server controls which [reranker](../Operations/5_environment_db_queue.md#reranking)
+receives the leading candidates. The SDK and in-process CrossEncoder return a
+score for each candidate by its original index. A malformed response or failed
+call leaves the original retrieval ordering available for evidence selection.
+
 ## Execution order
 
 ```mermaid

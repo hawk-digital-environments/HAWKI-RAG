@@ -1,6 +1,8 @@
 """Keep the documented deployment environment valid for the runtime loaders."""
 
+import json
 from pathlib import Path
+import runpy
 from unittest.mock import Mock
 
 import pytest
@@ -110,3 +112,48 @@ def test_backend_and_infrastructure_stay_private(compose_file):
     assert "RAG_UI_" not in runtime_env
     for role in ("postgres", "qdrant", "neo4j", "temporal"):
         assert not services[role].get("ports")
+
+
+def test_gpu_addon_grants_backend_device_without_overriding_the_published_image():
+    compose = yaml.safe_load(
+        (
+            REPOSITORY / "_docker_production/docker-compose.with-ollama-and-gpu.yml"
+        ).read_text(encoding="utf-8")
+    )
+    backend = compose["services"]["rag_backend"]
+    assert set(backend) == {"deploy"}
+    assert backend["deploy"]["resources"]["reservations"]["devices"] == [
+        {"driver": "nvidia", "count": 1, "capabilities": ["gpu"]}
+    ]
+
+
+@pytest.fixture
+def local_model_settings():
+    tool = REPOSITORY / "scripts/provision_local_api.py"
+    return runpy.run_path(str(tool))["_model_settings"]
+
+
+def test_local_issuer_keeps_configured_external_model_settings(local_model_settings):
+    settings = {
+        "RAG_BACKEND_QUERY_MODELS": '{"litellm":{"chat_model":"chat","vision_model":"vision"}}',
+        "RAG_BACKEND_DATASET_EMBEDDING_PROVIDER": "litellm",
+        "RAG_BACKEND_DATASET_EMBEDDING_MODEL": "embed",
+    }
+    assert local_model_settings(settings) == settings
+
+
+def test_local_issuer_defaults_to_ollama_models_for_existing_configs(
+    local_model_settings,
+):
+    settings = local_model_settings(
+        {
+            "OLLAMA_RAG_MODEL": "chat",
+            "OLLAMA_VISION_MODEL": "vision",
+            "OLLAMA_EMBED_MODEL": "embed",
+        }
+    )
+    assert json.loads(settings["RAG_BACKEND_QUERY_MODELS"]) == {
+        "ollama": {"chat_model": "chat", "vision_model": "vision"}
+    }
+    assert settings["RAG_BACKEND_DATASET_EMBEDDING_PROVIDER"] == "ollama"
+    assert settings["RAG_BACKEND_DATASET_EMBEDDING_MODEL"] == "embed"

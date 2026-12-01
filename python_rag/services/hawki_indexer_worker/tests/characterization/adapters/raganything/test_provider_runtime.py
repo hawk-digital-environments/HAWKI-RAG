@@ -21,7 +21,7 @@ class RagAnythingProviderRuntimeTests(unittest.TestCase):
 
         class Provider:
             def __init__(self) -> None:
-                self.base = "http://litellm:4000/v1"
+                self.base = "https://models.example.invalid/v1"
                 self.key = ""
                 self.rag_model = "hawki-chat"
                 self.embed_model = "hawki-embedding"

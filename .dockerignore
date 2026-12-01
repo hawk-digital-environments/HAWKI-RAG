@@ -31,6 +31,7 @@ python_rag/rag_storage/
 python_rag/rabbit_worker/
 python_rag/rabbitmq/
 python_rag/workers/
+python_rag/benchmarks/
 ../hawki-data/crawled-data/
 
 # Python caches and test artifacts

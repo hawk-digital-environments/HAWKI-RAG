@@ -35,6 +35,28 @@ credentials in operator-managed environment files or secret mounts. See
 Recreate affected services after changing environment settings. Apply schema
 migrations separately. Readiness reports dependency and configuration failures.
 
+## Reranking
+
+With `RAG_BACKEND_QUERY_RERANKER=external`, `RERANKER_PROVIDER` selects the
+implementation. The default `cohere` and the alias `legacy_http` use the HTTP
+endpoint in `RERANKER_API_URL`. `local` loads the CrossEncoder named in
+`RAG_RERANKER_MODEL` inside FastAPI and requires the CPU or GPU model extra.
+`litellm` uses the SDK with a `provider/model` value in `RERANKER_MODEL`.
+Direct routes such as `cohere/rerank-v3.5` use provider credentials and require
+no LiteLLM service.
+
+For `litellm_proxy/<alias>`, set `LITELLM_PROXY_API_BASE` and
+`LITELLM_PROXY_API_KEY`. To try another alias on the same gateway after a
+transient failure, set `RERANKER_FALLBACK_MODEL=litellm_proxy/<fallback-alias>`.
+An unset value or `none` disables fallback. Live readiness uses a fixed synthetic
+query and can incur remote provider usage. Production embedding and generation
+readiness has its own provider checks.
+
+The external gateway resolves model aliases using its own provider configuration.
+For SDK reranking, embedding and generation, the client can follow up to five
+HTTP redirects within the original scheme, hostname and effective port. Configure
+the final HTTPS API base if your deployment redirects to a different origin.
+
 ## Graph extraction
 
 The dataset record determines whether a graph scope is available. Managed

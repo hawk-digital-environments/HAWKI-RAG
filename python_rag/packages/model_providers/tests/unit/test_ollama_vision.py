@@ -58,6 +58,18 @@ class _FallbackRequests:
 
 
 class OllamaVisionTests(unittest.TestCase):
+    def test_prefixed_model_uses_native_name_and_configured_keep_alive(self) -> None:
+        from hawki_model_providers.ollama import OllamaProvider
+
+        fake_requests = _FakeRequests()
+        with patch.dict(os.environ, {"OLLAMA_KEEP_ALIVE": "30m"}):
+            provider = OllamaProvider(http_client=fake_requests)
+            provider.vision_model = "ollama_chat/org/vision"
+            assert provider.vision_chat("Look", "Describe it.") == "caption"
+        payload = fake_requests.posts[0]["json"]
+        self.assertEqual(payload["model"], "org/vision")
+        self.assertEqual(payload["keep_alive"], "30m")
+
     def test_chat_preserves_legacy_generate_endpoint_fallback_order(self) -> None:
         from hawki_model_providers.ollama import OllamaProvider
 

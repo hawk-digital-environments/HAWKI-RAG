@@ -10,6 +10,11 @@ x-nvidia: &nvidia
                   capabilities: [gpu]
 
 services:
+    # For in-process CrossEncoder inference, set RAG_BACKEND_IMAGE to the
+    # published backend image built with the local-reranker-gpu extra.
+    rag_backend:
+        deploy: *nvidia
+
     rag_reranker:
         image: ${RAG_IMAGE_REPOSITORY:-digitalenvironments/hawki-rag}:rerank-gpu-${RAG_VERSION:?Set the Python production release version}
         deploy: *nvidia
