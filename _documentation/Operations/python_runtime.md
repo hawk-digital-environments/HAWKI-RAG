@@ -12,7 +12,7 @@ Use `.env.example` for repository builds and `_docker_production/.env.example` f
 registry releases. The backend requires Alembic revision `0009` and a
 separate runtime login with only the grants verified by readiness. Keep the
 migration DSN outside the application environment. For local provisioning,
-`make migrate-core` uses the migration DSN supplied by the operator.
+`make migrate` uses the migration DSN supplied by the operator.
 
 Keep deployment values in the untracked project `.env` and addon fragments.
 The tracked files under `docker/env/` and `_docker_production/env/` apply service
@@ -58,11 +58,11 @@ running the provisioning script. The former gateway credential directory may
 also contain database or issuer material. Check its contents before retiring it.
 
 ```sh
-make up-core-local
+make up
 python_backend/.venv/bin/python -m pytest python_backend/tests/test_deployment_configuration.py
 ```
 
-Both `make up-core` and `make up-core-local` serve REST and
+The local stack serves REST and
 [MCP](../Reference/direct_text_ingestion.md#submit-through-local-mcp) on the
 private Docker network. Clients on that network use `http://rag_backend/v1` for
 REST and `http://rag_backend/mcp` for MCP.
@@ -102,17 +102,17 @@ Live readiness checks the Ollama `/tags` and LiteLLM `/models` inventories for
 the configured providers. It verifies chat and vision models and active dataset
 embedding models. The inventory check makes no inference requests.
 
-To start a development stack with external model endpoints, set the provider,
-aliases, and credentials in the project environment, then run:
+To start the local stack with external model endpoints, set the provider,
+aliases, and credentials in the project environment. After changing model
+settings, rerun `scripts/provision_local_api.py` to update the generated local
+backend configuration.
 
 ```sh
-make up-core WITH_OLLAMA=0
+make up WITH_OLLAMA=0
 make health WITH_OLLAMA=0
 ```
 
-For `make up-core-local`, rerun `scripts/provision_local_api.py` after changing
-model settings to update the generated local backend configuration. The Make
-targets keep local Ollama enabled by default. With `WITH_OLLAMA=0`, they apply
+`make up` keeps local Ollama enabled by default. With `WITH_OLLAMA=0`, it applies
 `docker-compose.external-models.yml` after the other overlays and omit local
 Ollama startup and model pulls. The external model overlay can also be used
 directly with Compose. For remote Ollama, set `OLLAMA_API_URL` to its `/api`

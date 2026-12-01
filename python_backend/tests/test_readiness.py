@@ -235,6 +235,7 @@ def test_disabled_features_have_no_tables_or_network_requirements(monkeypatch):
         "ingest_text_operations",
         "managed_documents",
         "managed_document_revisions",
+        "url_ingestion_requests",
         "url_ingestion_sources",
         "url_ingestion_generations",
     }

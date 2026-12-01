@@ -12,8 +12,8 @@ make test-backend
 make test-rag
 ```
 
-## Choose a startup mode
+## Start the local stack
 
-Apply the schema migrations and provision the runtime grants before starting
-either stack. `make up-core` uses the configured issuer. `make up-core-local`
-adds a development issuer and dedicated Temporal queues.
+Provision the local issuer, apply the schema migrations, and set up the runtime
+grants. Run `make up` from the repository root to start the development stack
+with its dedicated Temporal queues.

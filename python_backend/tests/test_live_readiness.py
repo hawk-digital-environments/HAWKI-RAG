@@ -291,7 +291,7 @@ def test_retained_database_authority_dependencies_without_ingestion():
     ):
         assert tables[table] == {"SELECT", "UPDATE"}
     assert "managed_document_mutations" not in tables
-    assert "url_ingestion_requests" not in tables
+    assert tables["url_ingestion_requests"] == {"SELECT"}
     assert "ingest_text_events" not in tables
 
 
