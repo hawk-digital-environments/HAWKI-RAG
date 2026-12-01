@@ -27,12 +27,11 @@ Use a registered service JWT with the `rag:ingest` scope and an exact ingest gra
 ## Submit through local MCP
 
 FastAPI starts MCP at `/mcp` on the same private Docker listener as the REST API.
-Both `make up-core` and `make up-core-local` start that listener. The
-[local stack](../Operations/python_runtime.md#local-development) supplies a
-development token issuer.
+The [local stack](../Operations/python_runtime.md#local-development) starts the
+listener and supplies a development token issuer.
 
 ```sh
-make up-core-local
+make up
 ```
 
 Connect your MCP client from the backend's Docker network using **Streamable HTTP**

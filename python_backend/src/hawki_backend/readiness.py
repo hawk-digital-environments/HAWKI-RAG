@@ -29,7 +29,7 @@ def required_tables(env):
     from .workflow_control.schema import operations
     from .text_ingestion.schema import ingest_text_operations, ingest_text_events
     from .managed_documents.schema import TABLES as managed, documents, revisions
-    from .url_ingestion.schema import TABLES as urls, sources, generations
+    from .url_ingestion.schema import TABLES as urls, requests, sources, generations
     from .ops.schema import snapshots
 
     tables = {datasets: {"SELECT"}, dataset_grants: {"SELECT"}}
@@ -46,6 +46,8 @@ def required_tables(env):
         # all owned sources, including disabled ingestion families.
         require(documents, "SELECT")
         require(sources, "SELECT")
+        # Qdrant readiness checks retained URL requests even when URL ingestion is disabled.
+        require(requests, "SELECT")
         # create_app exposes OpsService in database mode independently of the
         # ingestion/control flags. Graph clear locks these rows and writes its
         # ledger; graph reads also project managed revision identities.

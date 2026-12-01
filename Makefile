@@ -5,8 +5,8 @@
 # Start with `make help` to see the public commands grouped by responsibility.
 # Variables can be overridden per invocation, for example:
 #
-#   make up-core USE_OLLAMA_GPU=0 ENV_FILE=.env.production
-#   make up-core-local
+#   make up
+#   make up USE_OLLAMA_GPU=0
 #
 # Internal implementation targets start with an underscore and are intentionally
 # omitted from the help output.
@@ -82,11 +82,8 @@ else
 	GPU_MESSAGE := CPU mode; NVIDIA Python packages are excluded.
 endif
 
-CORE_SERVER_COMPOSE_FILE_LIST := $(BASE_COMPOSE_FILE)$(CORE_GPU_COMPOSE_SUFFIX)$(CORE_MODEL_COMPOSE_SUFFIX)
-CORE_LOCAL_COMPOSE_FILE_LIST := $(BASE_COMPOSE_FILE)$(CORE_GPU_COMPOSE_SUFFIX)$(COMPOSE_FILE_SEP)$(LOCAL_OVERRIDE_COMPOSE)$(CORE_MODEL_COMPOSE_SUFFIX)
-COMPOSE_FILE_LIST ?= $(CORE_SERVER_COMPOSE_FILE_LIST)
+COMPOSE_FILE_LIST ?= $(BASE_COMPOSE_FILE)$(CORE_GPU_COMPOSE_SUFFIX)$(COMPOSE_FILE_SEP)$(LOCAL_OVERRIDE_COMPOSE)$(CORE_MODEL_COMPOSE_SUFFIX)
 COMPOSE_PROFILES ?= $(CORE_PROFILES)
-PROFILE_MESSAGE ?= $(GPU_MESSAGE)
 
 # Host compatibility. Clearing an inherited amd64 platform avoids incorrect
 # image selection on Apple Silicon.
@@ -109,12 +106,12 @@ COMPOSE_CMD = $(COMPOSE_ENV_PREFIX) \
 
 .PHONY: help
 .PHONY: clean python-lock python-deps _sync-rag-test-env test-backend test-rag test-rerank-benchmarks
-.PHONY: network pull-core build-backend
-.PHONY: migrate-core
-.PHONY: _up-core up-core up-core-local up-core-server
+.PHONY: network pull build-backend
+.PHONY: migrate
+.PHONY: up
 .PHONY: health
-.PHONY: pull-models logs-core
-.PHONY: down-core down-rag restart-core teardown
+.PHONY: pull-models logs
+.PHONY: down down-rag restart teardown
 .PHONY: neo4j-fresh
 .PHONY: up-file-converter-tool down-file-converter-tool
 .PHONY: up-tools down-tools
@@ -168,7 +165,7 @@ python-deps: _sync-rag-test-env ## Sync the data plane and isolated reranker uv 
 network: ## Create the external network used by local workers and helper services.
 	@docker network inspect hawki-network >/dev/null 2>&1 || docker network create hawki-network
 
-pull-core: ## Pull third-party runtime images used directly by the core stack.
+pull: ## Pull third-party runtime images used directly by the core stack.
 	@$(COMPOSE_CMD) pull postgres temporal neo4j $(CORE_OLLAMA_SERVICE)
 
 build-backend: ## Build the FastAPI backend image.
@@ -180,17 +177,17 @@ build-backend: ## Build the FastAPI backend image.
 
 ##@ Database
 
-migrate-core: ## Explicit Python schema migration using an operator-provided migration DSN.
+migrate: ## Explicit Python schema migration using an operator-provided migration DSN.
 	@cd python_backend && uv run --frozen alembic upgrade head
 
 # ==============================================================================
-# Stack startup profiles
+# Local stack startup
 # ==============================================================================
 
 ##@ Stack startup
 
-_up-core: network
-	@echo "$(PROFILE_MESSAGE)"
+up: network ## Start the local development stack.
+	@echo "$(GPU_MESSAGE) Python local development using $(ENV_FILE)."
 	@if [ "$(BUILD_STACK)" = "1" ]; then \
 		echo "Building stack images (COMPOSE_FILE=$(COMPOSE_FILE_LIST), profiles: $(if $(strip $(COMPOSE_PROFILES)),$(COMPOSE_PROFILES),none))..."; \
 		$(COMPOSE_CMD) build; \
@@ -215,21 +212,6 @@ endif
 		fi; \
 	done
 	@$(COMPOSE_CMD) up -d --wait
-
-up-core: COMPOSE_FILE_LIST = $(CORE_SERVER_COMPOSE_FILE_LIST)
-up-core: COMPOSE_PROFILES = $(CORE_PROFILES)
-up-core: PROFILE_MESSAGE = $(GPU_MESSAGE) Runtime mode loaded from $(ENV_FILE), on the private Docker network.
-up-core: _up-core ## Start the private stack using ENV_FILE.
-
-up-core-local: COMPOSE_FILE_LIST = $(CORE_LOCAL_COMPOSE_FILE_LIST)
-up-core-local: COMPOSE_PROFILES = $(CORE_PROFILES)
-up-core-local: PROFILE_MESSAGE = $(GPU_MESSAGE) Python local development using $(ENV_FILE).
-up-core-local: _up-core ## Start the stack with a local service issuer.
-
-up-core-server: COMPOSE_FILE_LIST = $(CORE_SERVER_COMPOSE_FILE_LIST)
-up-core-server: COMPOSE_PROFILES = $(CORE_PROFILES)
-up-core-server: PROFILE_MESSAGE = $(GPU_MESSAGE) Runtime settings loaded from $(ENV_FILE).
-up-core-server: _up-core ## Start the headless stack using ENV_FILE.
 
 # ==============================================================================
 # Health and service diagnostics
@@ -329,10 +311,10 @@ test-rerank-benchmarks: ## Run the synthetic reranking benchmark and evaluation 
 
 pull-models: ## Pull all local embedding, chat, and vision models into Ollama.
 	@if [ "$(WITH_OLLAMA)" = "0" ]; then \
-		echo "Local Ollama is disabled. Start it with make up-core WITH_OLLAMA=1."; exit 1; \
+		echo "Local Ollama is disabled. Start it with make up WITH_OLLAMA=1."; exit 1; \
 	fi
 	@if ! $(COMPOSE_CMD) ps --status running --services $(OLLAMA_SERVICE) | grep -Fxq $(OLLAMA_SERVICE); then \
-		echo "Local Ollama is not running. Start it with make up-core WITH_OLLAMA=1."; exit 1; \
+		echo "Local Ollama is not running. Start it with make up WITH_OLLAMA=1."; exit 1; \
 	fi
 	@docker exec -it $(OLLAMA_CONTAINER) ollama pull bge-m3
 	@docker exec -it $(OLLAMA_CONTAINER) ollama pull llama3.1:8b
@@ -345,7 +327,7 @@ pull-models: ## Pull all local embedding, chat, and vision models into Ollama.
 
 ##@ Logs
 
-logs-core: ## Follow logs for the complete core stack.
+logs: ## Follow logs for the complete core stack.
 	@$(COMPOSE_CMD) logs -f postgres temporal qdrant neo4j $(CORE_OLLAMA_SERVICE) rag_backend rag_reranker workflow_worker scraper_worker converter_worker indexer_worker
 
 # ==============================================================================
@@ -357,13 +339,13 @@ logs-core: ## Follow logs for the complete core stack.
 KEEP_OLLAMA_MODELS ?= 0
 TEARDOWN_DATA_VOLUMES ?= hawki-rag_hawki_postgres_data hawki-rag_qdrant_data hawki-rag_neo4j_data rawki_shared_storage
 
-down-core: ## Stop and remove the active HAWKI RAG Compose stack.
+down: ## Stop and remove the active HAWKI RAG Compose stack.
 	@$(COMPOSE_CMD) down
 
-down-rag: down-core ## Backward-compatible alias for stopping the RAG stack.
+down-rag: down ## Backward-compatible alias for stopping the RAG stack.
 
-restart-core: network ## Recreate all core services and Temporal workers.
-	@echo "$(PROFILE_MESSAGE)"
+restart: network ## Recreate all core services and Temporal workers.
+	@echo "$(GPU_MESSAGE)"
 	@$(COMPOSE_CMD) up -d --force-recreate
 
 teardown: ## DESTRUCTIVE: stop everything and remove all data volumes.
@@ -389,7 +371,7 @@ teardown: ## DESTRUCTIVE: stop everything and remove all data volumes.
 		$(COMPOSE_CMD) down --volumes --remove-orphans; \
 		echo "Removed all project volumes including hawki-rag_ollama."; \
 	fi; \
-	echo "Teardown complete. Recreate everything with: make up-core"
+	echo "Teardown complete. Use make up to start the local stack."
 
 # ==============================================================================
 # External file-converter tool

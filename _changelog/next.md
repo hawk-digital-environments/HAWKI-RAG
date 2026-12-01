@@ -33,8 +33,8 @@
   completion only after in-flight sink calls finish, then resume pending deletion
   automatically. The task API preserves evidence until scoped cleanup is verified.
 - **Clearer ingestion progress.** The pipeline API reports chunk and vector counts from completed worker events.
-- **External model development mode.** `make up-core WITH_OLLAMA=0` starts the
-  headless stack without the local Ollama service. The production GPU addon
+- **External model development mode.** `make up WITH_OLLAMA=0` starts the
+  development stack without the local Ollama service. The production GPU addon
   gives FastAPI device access for in-process reranking.
 
 ### Bugfix

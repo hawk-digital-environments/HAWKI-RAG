@@ -2,7 +2,7 @@
 # Entrypoint for the "ollama" service of the production stack.
 #
 # Combines what the development stack splits into "gpu_guard.sh" plus the
-# "make up-core" model loop, so every start of the container (deploy.sh,
+# Makefile's model pull loop, so every start of the container (deploy.sh,
 # Dokploy, a plain "docker compose up") leaves the server running AND the
 # configured models present:
 #
