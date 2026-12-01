@@ -1,0 +1,52 @@
+[tool.uv.workspace]
+members = [
+    "packages/*",
+    "services/*",
+]
+exclude = [
+    "packages/README.md",
+    "services/README.md",
+]
+
+[tool.uv]
+override-dependencies = [
+    "mineru[pipeline]==3.4.4",
+]
+conflicts = [
+    [
+        { package = "hawki-indexer-worker" },
+        { package = "hawki-reranker" },
+    ],
+    [{ package = "hawki-reranking", extra = "local" }, { package = "hawki-reranker" }],
+    [{ package = "hawki-reranking", extra = "local-cpu" }, { package = "hawki-reranker" }],
+    [{ package = "hawki-reranking", extra = "local-gpu" }, { package = "hawki-reranker" }],
+    [{ package = "hawki-reranking", extra = "local-cpu" }, { package = "hawki-indexer-worker" }],
+    [{ package = "hawki-reranking", extra = "local-gpu" }, { package = "hawki-indexer-worker" }],
+]
+
+[dependency-groups]
+lint = [
+    "ruff==0.15.22",
+]
+test = [
+    "pytest==8.4.2",
+    "pytest-cov==7.1.0",
+]
+evaluation = ["ir-measures==0.4.3"]
+
+[tool.ruff]
+target-version = "py313"
+line-length = 88
+extend-exclude = [
+    ".venv",
+    ".venv-reranker",
+    "build",
+    "dist",
+]
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F"]
+
+[tool.ruff.lint.per-file-ignores]
+"**/tests/**/*.py" = ["E402"]
+"benchmarks/rerank/test_*.py" = ["E402"]

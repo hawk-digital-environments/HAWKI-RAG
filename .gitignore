@@ -1,0 +1,78 @@
+# Dependencies
+node_modules/
+
+# Environment and secrets
+/docker/env/epoch15c.cutover.env
+/.secrets/
+.env
+.env.backup
+.env.production
+/.env.scraper-worker
+/_docker_production/.env.*
+!/_docker_production/.env.*.example
+/auth.json
+docker-compose.override.yml
+
+# Local RAG/runtime data
+/rag_storage/
+/python_rag/public/
+/python_rag/rag_storage/
+/python_rag/workers/
+
+# Python caches and test artifacts
+*.pyc
+*.py[co]
+*.pyo
+*.py[cod]
+**/__pycache__/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+.coverage*
+.tox/
+.venv/
+
+# Build outputs
+dist/
+build/
+_documentation.build/build
+_documentation.build/.docusaurus
+
+# Logs and OS/editor files
+*.log
+npm-debug.log
+yarn-error.log
+.DS_Store
+/.fleet
+/.idea
+/.nova
+/.vscode
+/.zed
+
+# Local agent/tooling data
+/.codex/
+/tools/
+/.lightrag-audit
+/.lightrag-audit-env
+
+# Ignore transient .github content by default, but keep workflow files tracked
+/.github/**
+!/.github/workflows/
+!/.github/workflows/**
+
+# Broad local JSON output; keep package manifests trackable
+*.json
+!/_documentation.build/package.json
+!/_documentation.build/package-lock.json
+!/python_rag/benchmarks/rerank/dataset.json
+!/python_rag/benchmarks/rerank/models.json
+!/python_rag/benchmarks/rerank/queries.json
+
+# Local OpenCode config
+opencode.json
+.opencode/
+
+# Local runtime caches from earlier deployments.
+/.local-runtime/
