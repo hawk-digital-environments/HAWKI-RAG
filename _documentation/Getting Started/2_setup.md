@@ -5,10 +5,9 @@ credentials. Reuse the Compose project name to keep the existing volumes.
 See the [runtime guide](../Operations/python_runtime.md) for the local issuer,
 database role, and optional crawler.
 
-Install the Python dependencies and run the test suites.
+Run the test suites. Each target installs its locked Python dependencies.
 
 ```sh
-make python-deps
 make test-backend
 make test-rag
 ```

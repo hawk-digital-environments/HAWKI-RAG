@@ -169,13 +169,20 @@ def test_inline_markdown_without_metadata_keeps_the_original_bytes(env):
     assert Path(wire["upload"]["local_path"]).read_bytes() == markdown.encode()
 
 
-def test_create_and_same_key_replay_keep_one_epoch8_operation(env):
+@pytest.mark.parametrize(
+    ("database", "expected_database"), [("", "neo4j"), ("graph-db", "graph-db")]
+)
+def test_create_and_same_key_replay_keep_one_epoch8_operation(
+    env, monkeypatch, database, expected_database
+):
+    monkeypatch.setenv("NEO4J_DATABASE", database)
     first = create(env)
     assert create(env)["document"]["id"] == first["document"]["id"]
     assert first["document"]["id"].startswith("adoc_")
     row = revision(env, first)
     assert row["workflow_input"]["managed_document_id"] == first["document"]["id"]
     assert row["workflow_input"]["managed_writer_protocol"] == 1
+    assert row["workflow_input"]["ingestion"]["neo4j_database"] == expected_database
     assert (
         row["workflow_input"]["upload"]["content_hash"]
         == hashlib.sha256(b"hello").hexdigest()

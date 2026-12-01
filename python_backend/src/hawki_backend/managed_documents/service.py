@@ -566,7 +566,9 @@ class ManagedService:
                 "graph": graph,
                 "collection": scope.qdrant_collection,
                 "neo4j_namespace": scope.neo4j_namespace,
-                "neo4j_database": os.environ.get("NEO4J_DATABASE", "neo4j")
+                "neo4j_database": (
+                    os.environ.get("NEO4J_DATABASE", "").strip() or "neo4j"
+                )
                 if scope.neo4j_namespace
                 else None,
                 "chunk_chars": int(os.environ.get("CHUNK_SIZE", "1200")),
