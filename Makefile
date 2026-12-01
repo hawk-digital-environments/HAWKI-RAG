@@ -108,7 +108,7 @@ COMPOSE_CMD = $(COMPOSE_ENV_PREFIX) \
 # ==============================================================================
 
 .PHONY: help
-.PHONY: clean python-lock python-deps test-backend test-rag test-rerank-benchmarks
+.PHONY: clean python-lock python-deps _sync-rag-test-env test-backend test-rag test-rerank-benchmarks
 .PHONY: network pull-core build-backend
 .PHONY: migrate-core
 .PHONY: _up-core up-core up-core-local up-core-server
@@ -151,9 +151,11 @@ python-lock: ## Resolve the Python 3.13 workspace and verify CPU and CUDA varian
 	@grep -q 'numpy==2.5.1' /tmp/hawki-indexer.cpu.txt /tmp/hawki-indexer.gpu.txt
 	@grep -q 'av==13.1.0' /tmp/hawki-indexer.cpu.txt /tmp/hawki-indexer.gpu.txt
 
-python-deps: ## Sync the data plane and isolated reranker uv environments.
+_sync-rag-test-env:
 	@command -v uv >/dev/null 2>&1 || { echo "uv is required to sync the Python workspace"; exit 1; }
 	@cd python_rag && UV_CACHE_DIR="$(PYTHON_UV_CACHE)" uv sync --frozen --group test --extra "$(PYTHON_TORCH_EXTRA)" $(PYTHON_DATA_PLANE_PACKAGES)
+
+python-deps: _sync-rag-test-env ## Sync the data plane and isolated reranker uv environments.
 	@cd python_rag && UV_CACHE_DIR="$(PYTHON_UV_CACHE)" uv sync --frozen --only-group lint --inexact
 	@cd python_rag && UV_CACHE_DIR="$(PYTHON_UV_CACHE)" UV_PROJECT_ENVIRONMENT="$(PYTHON_RERANKER_ENV)" uv sync --frozen --group test --package hawki-reranker --extra "$(PYTHON_TORCH_EXTRA)"
 
@@ -308,10 +310,10 @@ health: ## Check required and optional containers plus service endpoints.
 ##@ Tests
 
 test-backend: ## Run the Python API tests.
-	@cd python_backend && uv run --frozen pytest
+	@cd python_backend && uv run --frozen --group test python -m pytest
 
-test-rag: ## Run deterministic Python worker/package tests.
-	@cd python_rag && UV_CACHE_DIR="$(PYTHON_UV_CACHE)" uv run --frozen --no-sync pytest -m "not integration"
+test-rag: _sync-rag-test-env ## Run deterministic Python worker/package tests.
+	@cd python_rag && UV_CACHE_DIR="$(PYTHON_UV_CACHE)" PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 uv run --frozen --no-sync python -m pytest -c pytest.ini -m "not integration"
 
 test-rerank-benchmarks: ## Run the synthetic reranking benchmark and evaluation tests.
 	@cd python_rag && UV_CACHE_DIR="$(PYTHON_UV_CACHE)" uv sync --frozen --group test --package hawki-rag-retrieval --inexact

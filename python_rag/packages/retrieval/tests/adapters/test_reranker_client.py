@@ -10,6 +10,14 @@ from unittest.mock import patch
 import pytest
 
 
+_HTTP_RERANKER_ENV = {
+    "RERANKER_API_URL": "http://reranker.test/v1/rerank",
+    "RERANKER_API_KEY": "",
+    "RERANKER_MODEL": "",
+    "RERANKER_API_DIALECT": "hawki-cohere-v1",
+}
+
+
 class _FakeResponse:
     ok = True
     status_code = 200
@@ -115,14 +123,7 @@ class ExternalRerankerContractTests(unittest.TestCase):
             }
         )
 
-        with patch.dict(
-            os.environ,
-            {
-                "RERANKER_API_URL": "http://reranker.test/v1/rerank",
-                "RERANKER_API_KEY": "",
-            },
-            clear=False,
-        ):
+        with patch.dict(os.environ, _HTTP_RERANKER_ENV):
             ranked = rerank_hits(
                 hits=_hits(),
                 user_query="Which keyword appears on page ten?",
@@ -159,14 +160,7 @@ class ExternalRerankerContractTests(unittest.TestCase):
             }
         )
 
-        with patch.dict(
-            os.environ,
-            {
-                "RERANKER_API_URL": "http://reranker.test/v1/rerank",
-                "RERANKER_API_KEY": "",
-            },
-            clear=False,
-        ):
+        with patch.dict(os.environ, _HTTP_RERANKER_ENV):
             ranked = rerank_hits(
                 hits=_hits(),
                 user_query="Which keyword appears on page ten?",
@@ -205,14 +199,7 @@ class ExternalRerankerContractTests(unittest.TestCase):
             },
         ]
 
-        with patch.dict(
-            os.environ,
-            {
-                "RERANKER_API_URL": "http://reranker.test/v1/rerank",
-                "RERANKER_API_KEY": "",
-            },
-            clear=False,
-        ):
+        with patch.dict(os.environ, _HTTP_RERANKER_ENV):
             ranked = rerank_hits(
                 hits=hits,
                 user_query="Was ist die dritte Mahnung?",

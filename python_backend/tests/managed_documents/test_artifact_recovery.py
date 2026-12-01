@@ -224,7 +224,10 @@ def test_replacement_scope_failure_does_not_publish_or_fence_old_revision(env):
     )
 
 
-def test_invalid_custom_profile_does_not_publish_upload_or_credentials(env):
+def test_invalid_custom_profile_does_not_publish_upload_or_credentials(
+    env, monkeypatch
+):
+    monkeypatch.delenv("EXTERNAL_CONVERTER_URL", raising=False)
     response = send(
         env,
         data={

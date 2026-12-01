@@ -43,6 +43,9 @@ def test_runtime_uses_the_shared_endpoint_credential_and_model(monkeypatch):
 
 def test_runtime_rejects_redirect_without_following_or_parsing(monkeypatch):
     monkeypatch.setenv("RERANKER_API_URL", "http://canonical/v1/rerank")
+    monkeypatch.setenv("RERANKER_API_KEY", "")
+    monkeypatch.setenv("RERANKER_MODEL", "")
+    monkeypatch.setenv("RERANKER_API_DIALECT", "hawki-cohere-v1")
     http = Mock()
     http.post.return_value.status_code = 302
     http.post.return_value.ok = True

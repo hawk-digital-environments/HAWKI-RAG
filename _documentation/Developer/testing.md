@@ -5,11 +5,13 @@ separately with Node.js. See the [runtime guide](../Operations/python_runtime.md
 
 ## Backend
 
+Run `make test-backend` from the repository root. It installs the locked
+`test` group automatically. Run Ruff from the backend directory:
+
 ```sh
 cd python_backend
-uv sync --frozen --all-groups
-uv run --frozen pytest
 uv run --frozen --only-group lint ruff check .
+uv run --frozen --only-group lint ruff format --check .
 ```
 
 Set the integration-test flags and use a disposable PostgreSQL database with
@@ -27,11 +29,14 @@ setgid assertion.
 
 ## Python workspace
 
+Run `make test-rag` or `make test-rerank-benchmarks` from the repository root.
+Each target installs the locked dependencies its suite needs. Run Ruff from
+the workspace directory:
+
 ```sh
-make python-deps
 cd python_rag
-uv run --frozen pytest -m "not integration"
-uv run --frozen --only-group lint ruff check packages services tests
+uv run --frozen --only-group lint ruff check packages services tests benchmarks
+uv run --frozen --only-group lint ruff format --check packages services tests benchmarks
 ```
 
 The reranker has an isolated environment because its Transformers resolution
