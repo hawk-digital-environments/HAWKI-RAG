@@ -248,7 +248,7 @@ health: ## Check required and optional containers plus service endpoints.
 	check_exec() { \
 		label="$$1"; container="$$2"; command="$$3"; required="$${4:-1}"; \
 		printf "%-38s" "$$label:"; \
-		if docker exec "$$container" sh -lc "$$command" >/dev/null 2>&1; then \
+		if docker exec "$$container" sh -c "$$command" >/dev/null 2>&1; then \
 			echo "OK"; \
 		elif [ "$$required" = "1" ]; then \
 			echo "FAIL"; failed=1; \
@@ -328,7 +328,7 @@ pull-models: ## Pull all local embedding, chat, and vision models into Ollama.
 ##@ Logs
 
 logs: ## Follow logs for the complete core stack.
-	@$(COMPOSE_CMD) logs -f postgres temporal qdrant neo4j $(CORE_OLLAMA_SERVICE) rag_backend rag_reranker workflow_worker scraper_worker converter_worker indexer_worker
+	@$(COMPOSE_CMD) logs -f
 
 # ==============================================================================
 # Stack shutdown and restart

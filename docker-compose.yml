@@ -105,6 +105,7 @@ services:
   # Cohere-compatible reranker (used by HAWKI RAG)
   # -------------------------------------------------
   rag_reranker:
+    profiles: [local-reranker]
     env_file:
       - ./docker/env/reranker.env
     build:

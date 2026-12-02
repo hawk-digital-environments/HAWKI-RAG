@@ -44,23 +44,153 @@ storage, and URL ingestion readiness.
 
 ## Local development
 
-The base Compose builds the Python services. The local overlay supplies a
-development HTTPS issuer and dedicated Temporal queues. Run
-`python_backend/.venv/bin/python scripts/provision_local_api.py` with a local
-Docker context and a configured root environment. The script creates ignored
-service issuer material and a backend-only settings file in `.secrets/local-api/`.
-Apply the schema and runtime grants before starting the local stack. The
-`scripts/bootstrap_local_database.py` helper is restricted to the local
-PostgreSQL container and counts historical tables before and after bootstrap.
-If the local runtime role already exists, provision its existing password as
-`.secrets/local-api/runtime-db-password` with restrictive permissions before
-running the provisioning script. The former gateway credential directory may
-also contain database or issuer material. Check its contents before retiring it.
+The local overlay supplies a development HTTPS issuer and dedicated Temporal
+queues. Run the following steps from the repository root with a local Docker
+context.
+
+### 1. Configure the local environment
+
+Create the root `.env` if it is missing, then fill in the settings for your machine.
+
+```sh
+test -f .env || cp .env.example .env
+```
+
+For a fresh local database, use
+`DB_HOST=postgres`, `DB_DATABASE=hawki_rag`, and `POSTGRES_DB=${DB_DATABASE}`.
+Compose must resolve both database names to the same value. Keep the existing
+database name if the PostgreSQL volume is already initialized.
+
+Set `RAG_WORKER_CALLBACK_SECRET` in the root `.env`. The backend and activity
+workers use the same secret to sign and verify pipeline callbacks. If the setting
+is blank, generate a random value and save it in `.env`:
+
+```sh
+openssl rand -hex 32
+```
+
+On macOS, use `openssl rand -hex 32 | pbcopy` to copy the value without printing
+it in the terminal. Keep the value out of Git and shared logs.
+
+### 2. Generate local credentials and settings
+
+If the `hawki_backend_app` role already exists, make its current password
+available in `.secrets/local-api/runtime-db-password` with restrictive
+permissions before running the provisioning script. The former gateway
+credential directory may contain database or issuer material. Check its
+contents before retiring it.
+
+```sh
+(cd python_backend && uv sync --frozen)
+python_backend/.venv/bin/python scripts/provision_local_api.py
+```
+
+The script generates Git-ignored issuer credentials and
+`.secrets/local-api/backend.env`. If Compose reports that `backend.env` is
+missing, complete this step before running `make up`.
+
+### 3. Start PostgreSQL and build the backend image
+
+The bootstrap runs in a temporary backend container and connects to PostgreSQL
+over the local Compose network.
+
+```sh
+make network
+docker compose -f docker-compose.yml -f docker-compose.local.yml up -d --wait postgres
+make build-backend
+```
+
+### 4. Bootstrap the local PostgreSQL database
+
+Run the local bootstrap helper for a fresh database or to apply the current
+schema and runtime grants. It migrates the `hawki_backend` schema, provisions
+the restricted application role, and verifies historical public table counts
+before and after the migration.
+
+```sh
+docker compose -f docker-compose.yml -f docker-compose.local.yml \
+  run --rm --no-deps -T --entrypoint python \
+  -e RAWKI_LOCAL_DATABASE_BOOTSTRAP=true \
+  -v "$PWD:/workspace:ro" \
+  rag_backend /workspace/scripts/bootstrap_local_database.py
+```
+
+Expect `"revision_after": "0009"` and `"runtime_role_check": "PASS"`.
+
+### 5. Start and verify the stack
+
+After bootstrap passes, start the actual backend and workers. For routine
+restarts, start here with the existing credentials and schema.
 
 ```sh
 make up
+make health
+```
+
+To run the local deployment configuration tests:
+
+```sh
 python_backend/.venv/bin/python -m pytest python_backend/tests/test_deployment_configuration.py
 ```
+
+### Troubleshoot database startup
+
+If startup reports `Backend schema readiness failed before cleanup startup`,
+check whether the intended database has an Alembic table.
+
+```sh
+docker exec -i hawki_rag_postgres sh -c \
+  'psql -X -v ON_ERROR_STOP=1 -At -U "$POSTGRES_USER" -d "$POSTGRES_DB"' <<'SQL'
+SELECT current_database(),
+       COALESCE(to_regclass('hawki_backend.alembic_version')::text, 'missing');
+SQL
+```
+
+`hawki_rag|missing` means PostgreSQL is reachable and the RAWKI schema needs
+initialization. Run step 4, then step 5. If PostgreSQL reports that the database
+itself is missing, check which database the existing volume contains. Changing
+`POSTGRES_DB` in `.env` does not rename an initialized database.
+
+### Troubleshoot callback readiness
+
+If live readiness reports `"callback_secret": "FAIL"`, the backend container
+received a missing or blank `RAG_WORKER_CALLBACK_SECRET`. Set it in the root
+`.env` as described in step 1. If the images already exist, apply the updated
+environment to the backend and workers and rerun readiness:
+
+```sh
+make up BUILD_STACK=0
+docker exec rag_backend python -m hawki_backend.readiness --live
+```
+
+Expect `"callback_secret": "PASS"`. The callback secret has its own setting
+in `.env`, so changing it does not require regenerating
+`.secrets/local-api/backend.env` or bootstrapping PostgreSQL.
+
+### Reranking in local development
+
+Default startup skips the standalone `rag_reranker` container and its Hugging
+Face cache. For SDK reranking, set `RAG_BACKEND_QUERY_RERANKER=external` and
+`RERANKER_PROVIDER=litellm`, then configure the provider model and credentials.
+See the [reranking settings](5_environment_db_queue.md#reranking).
+
+To use the standalone Cohere-compatible endpoint at
+`http://rag_reranker/v1/rerank`, set `RERANKER_PROVIDER=cohere` and enable the
+`local-reranker` profile. The container uses an external model cache. Create it
+once in the Docker context used for local development.
+
+```sh
+docker volume create rawki_local_reranker_cache
+make up COMPOSE_PROFILES=local-reranker
+```
+
+Use the same profile when taking down a stack started with the reranker.
+
+```sh
+make down COMPOSE_PROFILES=local-reranker
+```
+
+### Client access
 
 The local stack serves REST and
 [MCP](../Reference/direct_text_ingestion.md#submit-through-local-mcp) on the

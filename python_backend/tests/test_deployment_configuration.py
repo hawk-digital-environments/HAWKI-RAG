@@ -36,6 +36,17 @@ def test_environment_example_matches_runtime_settings() -> None:
     assert query.models_for("ollama") is not None
 
 
+def test_standalone_reranker_requires_opt_in() -> None:
+    compose = yaml.safe_load(
+        (REPOSITORY / "docker-compose.yml").read_text(encoding="utf-8")
+    )
+    services = compose["services"]
+
+    assert services["rag_reranker"]["profiles"] == ["local-reranker"]
+    for service in services.values():
+        assert "rag_reranker" not in service.get("depends_on", {})
+
+
 @pytest.mark.parametrize(
     "service",
     [
