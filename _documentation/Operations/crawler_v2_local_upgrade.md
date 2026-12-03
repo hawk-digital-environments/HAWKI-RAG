@@ -1,5 +1,9 @@
 # External crawler setup
 
+For a standalone CustomCrawler task that produces Markdown for the document
+API, see [Import a CustomCrawler task](external_crawler_import.md). The setup
+below applies to managed URL ingestion.
+
 The crawler fetches web pages and writes files to the shared artifact volume.
 The Temporal scraper worker submits the crawl over HTTP and polls for its
 receipt. The converter reads the files from the volume. FastAPI uses the same

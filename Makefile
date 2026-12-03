@@ -265,7 +265,8 @@ health: ## Check required and optional containers plus service endpoints.
 	if [ "$(WITH_OLLAMA)" = "1" ]; then check_running $(OLLAMA_CONTAINER) 1; fi; \
 	check_running rag_reranker 0; \
 	check_running "$$( $(COMPOSE_CMD) ps -q workflow_worker )" 1; \
-	check_running "$$( $(COMPOSE_CMD) ps -q scraper_worker )" 1; \
+	services="$$( $(COMPOSE_CMD) config --services )" || exit 1; \
+	if grep -qx scraper_worker <<< "$$services"; then check_running "$$( $(COMPOSE_CMD) ps -q scraper_worker )" 1; fi; \
 	check_running "$$( $(COMPOSE_CMD) ps -q converter_worker )" 1; \
 	check_running "$$( $(COMPOSE_CMD) ps -q indexer_worker )" 1; \
 	echo ""; \

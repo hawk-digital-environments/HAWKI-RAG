@@ -1,5 +1,5 @@
 # Explicit local development only. Generate the ignored files first with
-# scripts/provision_local_api.py. No production service or issuer is changed.
+# scripts/setup/provision_local_api.py. No production service or issuer is changed.
 x-local-runtime-worker: &local_runtime_worker
   env_file:
     - ./docker/env/local-workers.env

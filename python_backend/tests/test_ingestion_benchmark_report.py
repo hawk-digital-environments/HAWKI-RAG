@@ -8,7 +8,7 @@ import pytest
 
 @pytest.fixture
 def benchmark(monkeypatch):
-    scripts = Path(__file__).resolve().parents[2] / "scripts"
+    scripts = Path(__file__).resolve().parents[2] / "scripts" / "testing"
     monkeypatch.syspath_prepend(str(scripts))
     spec = importlib.util.spec_from_file_location(
         "ingestion_benchmark", scripts / "benchmark_local_ingestion.py"

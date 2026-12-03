@@ -4,7 +4,7 @@ import argparse
 import json
 import subprocess
 
-from hawki_backend.deployment import configuration_checks
+from hawki_backend.deployment import configuration_checks, enabled
 
 WORKERS = (
     "workflow_worker",
@@ -46,18 +46,21 @@ def replica_checks(reference_env, backend_env, worker_envs):
     checks["worker_callback_targets"] = (
         "PASS"
         if callback
-        and all(
-            env.get("RAG_WORKER_CALLBACK_URL") == callback for env in worker_envs
-        )
+        and all(env.get("RAG_WORKER_CALLBACK_URL") == callback for env in worker_envs)
         else "FAIL"
     )
     return checks
 
 
-def deployment_report(live=False):
+def deployment_report(live=False, without_scraper=False):
     backend, backend_env = inspect("rag_backend")
     project = backend["Config"]["Labels"]["com.docker.compose.project"]
-    workers = [inspect(f"{project}-{name}-1") for name in WORKERS]
+    names = WORKERS
+    if without_scraper:
+        if enabled(backend_env, "RAG_BACKEND_URL_INGESTION_ENABLED"):
+            raise ValueError("Managed URL admission needs the scraper worker")
+        names = tuple(name for name in WORKERS if name != "scraper_worker")
+    workers = [inspect(f"{project}-{name}-1") for name in names]
     checks = {
         "configuration." + key: value
         for key, value in configuration_checks(backend_env).items()
@@ -141,9 +144,14 @@ finally:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--live", action="store_true")
+    parser.add_argument(
+        "--without-scraper",
+        action="store_true",
+        help="Check an external-crawler development stack with managed URL admission disabled.",
+    )
     args = parser.parse_args()
     try:
-        result = deployment_report(live=args.live)
+        result = deployment_report(live=args.live, without_scraper=args.without_scraper)
     except Exception:
         result = {"status": "FAIL", "read_only": True}
     print(json.dumps(result, sort_keys=True))

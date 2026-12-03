@@ -6,7 +6,7 @@ x-ollama-base: &ollama_base
   <<: *service_env
   volumes:
     - ollama:/root/.ollama
-    - ./scripts/gpu_guard.sh:/usr/local/bin/gpu_guard.sh:ro
+    - ./scripts/deployment/gpu_guard.sh:/usr/local/bin/gpu_guard.sh:ro
   entrypoint: ["/usr/local/bin/gpu_guard.sh", "ollama"]
   command: ["serve"]
   networks:
