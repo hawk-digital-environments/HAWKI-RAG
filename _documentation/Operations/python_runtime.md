@@ -25,7 +25,7 @@ When upgrading, rename `HAWKI_BACKEND_*` to `RAG_BACKEND_*`, `HAWKI_RAG_*` to
 `RAG_*`, and other `HAWKI_*` settings to `RAG_*` in your project files,
 deployment variables, and service overrides. Preserve the values, including
 the JWT audience. Regenerate the local development backend settings with
-`scripts/provision_local_api.py` and use images from the matching release.
+`scripts/setup/provision_local_api.py` and use images from the matching release.
 
 The deployment requires a service issuer and its public JWKS key ID, model and
 store configuration, signed callback credentials, and the shared artifact
@@ -82,7 +82,7 @@ contents before retiring it.
 
 ```sh
 (cd python_backend && uv sync --frozen)
-python_backend/.venv/bin/python scripts/provision_local_api.py
+python_backend/.venv/bin/python scripts/setup/provision_local_api.py
 ```
 
 The script generates Git-ignored issuer credentials and
@@ -112,7 +112,7 @@ docker compose -f docker-compose.yml -f docker-compose.local.yml \
   run --rm --no-deps -T --entrypoint python \
   -e RAWKI_LOCAL_DATABASE_BOOTSTRAP=true \
   -v "$PWD:/workspace:ro" \
-  rag_backend /workspace/scripts/bootstrap_local_database.py
+  rag_backend /workspace/scripts/setup/bootstrap_local_database.py
 ```
 
 Expect `"revision_after": "0009"` and `"runtime_role_check": "PASS"`.
@@ -234,7 +234,7 @@ embedding models. The inventory check makes no inference requests.
 
 To start the local stack with external model endpoints, set the provider,
 aliases, and credentials in the project environment. After changing model
-settings, rerun `scripts/provision_local_api.py` to update the generated local
+settings, rerun `scripts/setup/provision_local_api.py` to update the generated local
 backend configuration.
 
 ```sh

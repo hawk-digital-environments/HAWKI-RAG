@@ -6,6 +6,7 @@ Only the hawki_backend schema is migrated. Public tables are counted, not change
 
 import json
 import os
+from pathlib import Path
 
 from alembic import command
 from alembic.config import Config
@@ -110,7 +111,9 @@ def main():
         database=arguments["dbname"],
     )
     os.environ["RAG_BACKEND_DB_DSN"] = admin_url.render_as_string(hide_password=False)
-    config = Config("/workspace/python_backend/alembic.ini")
+    config = Config(
+        str(Path(__file__).resolve().parents[2] / "python_backend" / "alembic.ini")
+    )
     command.upgrade(config, "head")
     os.environ["RAG_BACKEND_DB_DSN"] = runtime_dsn
     with psycopg.connect(**arguments, autocommit=True) as connection:

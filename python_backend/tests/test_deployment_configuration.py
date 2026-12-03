@@ -140,7 +140,7 @@ def test_gpu_addon_grants_backend_device_without_overriding_the_published_image(
 
 @pytest.fixture
 def local_model_settings():
-    tool = REPOSITORY / "scripts/provision_local_api.py"
+    tool = REPOSITORY / "scripts/setup/provision_local_api.py"
     return runpy.run_path(str(tool))["_model_settings"]
 
 

@@ -7,12 +7,16 @@ Run the separate read-only storage audit after this smoke completes.
 import hashlib
 import json
 from pathlib import Path
+import sys
 import time
 from uuid import uuid4
 
 import httpx
 
-from local_api_client import api_url, service_headers
+# Direct script execution adds only this file's directory to the import path.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from shared.local_api_client import api_url, service_headers  # noqa: E402
 
 REPORT = Path("/tmp/rawki-orphan-graph-smoke.json")
 CONTENT = b"""# Project Cedar acceptance fixture

@@ -11,15 +11,19 @@ import hashlib
 import json
 import math
 from pathlib import Path
+import sys
 import subprocess
 import time
 from uuid import uuid4
 
 import httpx
 
-from local_api_client import api_url, service_headers
+# Direct script execution adds only this file's directory to the import path.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from benchmark_local_ingestion import synthetic_pdf
+from shared.local_api_client import api_url, service_headers  # noqa: E402
+
+from benchmark_local_ingestion import synthetic_pdf  # noqa: E402
 
 
 def distribution(values):
@@ -219,7 +223,7 @@ def render(report):
         "An accepted upload is not a completed ingestion, and completion order is not guaranteed. "
         "Graph extraction can saturate model capacity while API requests remain responsive.",
         "",
-        "Reproduce: `python_backend/.venv/bin/python scripts/benchmark_local_pdf_queue.py`.",
+        "Reproduce: `python_backend/.venv/bin/python scripts/testing/benchmark_local_pdf_queue.py`.",
         f"Detailed measurements: `{report['json_report']}`.",
         "",
     ]

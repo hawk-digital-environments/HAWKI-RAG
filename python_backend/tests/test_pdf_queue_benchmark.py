@@ -2,7 +2,6 @@
 
 import importlib.util
 from pathlib import Path
-import sys
 
 import pytest
 
@@ -11,17 +10,17 @@ ROOT = Path(__file__).resolve().parents[2]
 
 def load(name):
     spec = importlib.util.spec_from_file_location(
-        name, ROOT / "scripts" / (name + ".py")
+        name, ROOT / "scripts" / "testing" / (name + ".py")
     )
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
 
 
-sys.path.insert(0, str(ROOT / "scripts"))
-queue = load("benchmark_local_pdf_queue")
-history = load("benchmark_temporal_history")
-sys.path.pop(0)
+with pytest.MonkeyPatch.context() as monkeypatch:
+    monkeypatch.syspath_prepend(str(ROOT / "scripts" / "testing"))
+    queue = load("benchmark_local_pdf_queue")
+    history = load("benchmark_temporal_history")
 
 
 def test_p95_for_ten_files_reports_slowest_sample():

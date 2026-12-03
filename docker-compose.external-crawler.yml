@@ -1,0 +1,4 @@
+# Optional development overlay for stacks with no scraper-stage work to drain.
+services:
+  scraper_worker:
+    profiles: [managed-crawler]

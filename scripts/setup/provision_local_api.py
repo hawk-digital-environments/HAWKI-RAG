@@ -20,7 +20,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
 import jwt
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 MATERIAL = ROOT / ".secrets/local-api"
 ISSUER = "https://rawki-local-auth:8443"
 KID = "rawki-local-development-1"
