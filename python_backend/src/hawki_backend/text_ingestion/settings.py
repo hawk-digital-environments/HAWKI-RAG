@@ -1,6 +1,6 @@
 """Server-owned configuration for the Python direct-text ingestion boundary.
 
-Only ``RAG_BACKEND_TEXT_INGESTION_*`` is read here. The public size limits
+Storage defaults are shared with managed ingestion. The public size limits
 are constants because they are part of the external contract, not deployment
 tuning. API clients and the management UI share these limits.
 """
@@ -13,6 +13,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
+from hawki_vector_store.settings import qdrant_settings_from_env
 from hawki_rag_contracts.source_metadata import MAX_BYTES as MAX_METADATA_BYTES
 
 _PREFIX = "RAG_BACKEND_TEXT_INGESTION_"
@@ -91,19 +92,26 @@ def load_text_ingestion_settings(
     _reject_unknown_names(present)
     return TextIngestionSettings(
         enabled=_boolean(source, "ENABLED", False),
-        shared_root=_text(source, "SHARED_ROOT", _DEFAULT_SHARED_ROOT),
-        qdrant_url=_text(source, "QDRANT_URL", _DEFAULT_QDRANT_URL),
-        qdrant_api_key=_optional_secret(source, "QDRANT_API_KEY"),
+        shared_root=_text(
+            source,
+            "SHARED_ROOT",
+            source.get("RAG_TEMPORAL_SHARED_ROOT", _DEFAULT_SHARED_ROOT),
+        ),
+        qdrant_url=_text(
+            source, "QDRANT_URL", qdrant_settings_from_env(source).base_url
+        ),
+        qdrant_api_key=source.get(_env_name("QDRANT_API_KEY"), ""),
     )
 
 
 def load_sink_settings(env: Mapping[str, str] | None = None) -> TextIngestionSettings:
     """Managed and URL cleanup share this existing runtime sink contract."""
     source = os.environ if env is None else env
+    store = qdrant_settings_from_env(source)
     return TextIngestionSettings(
-        shared_root=source.get("RAG_TEMPORAL_SHARED_ROOT", "/shared"),
-        qdrant_url=source.get("QDRANT_HTTP_URL", "http://qdrant:6333"),
-        qdrant_api_key=source.get("QDRANT_API_KEY", ""),
+        shared_root=source.get("RAG_TEMPORAL_SHARED_ROOT", _DEFAULT_SHARED_ROOT),
+        qdrant_url=store.base_url,
+        qdrant_api_key=store.api_key or "",
     )
 
 
@@ -128,11 +136,6 @@ def _text(source: Mapping[str, str], suffix: str, default: str) -> str:
     if not value:
         raise TextIngestionConfigurationError(f"{_env_name(suffix)} must not be empty")
     return value
-
-
-def _optional_secret(source: Mapping[str, str], suffix: str) -> str:
-    raw = source.get(_env_name(suffix))
-    return "" if raw is None else raw
 
 
 def _boolean(source: Mapping[str, str], suffix: str, default: bool) -> bool:

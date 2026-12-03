@@ -8,15 +8,14 @@ internal callbacks with HMAC signatures.
 
 ## Configuration and schema
 
-Use `.env.example` for repository builds and `_docker_production/.env.example` for
-registry releases. The backend requires Alembic revision `0009` and a
+Repository builds and registry releases share the [operator template](../../_docker_production/.env.example). The backend requires Alembic revision `0009` and a
 separate runtime login with only the grants verified by readiness. Keep the
 migration DSN outside the application environment. For local provisioning,
 `make migrate` uses the migration DSN supplied by the operator.
 
 Keep deployment values in the untracked project `.env` and addon fragments.
 The tracked files under `docker/env/` and `_docker_production/env/` apply service
-defaults, private routes, and safeguards. Production uses these files to pass
+defaults, private routes, and safeguards. Both deployments use these files to pass
 each service only its required settings. Compose resolves substitutions in the
 service files against its project environment. Load addon fragments after the
 production `.env` when using `docker compose` directly.
@@ -44,88 +43,72 @@ storage, and URL ingestion readiness.
 
 ## Local development
 
-The local overlay supplies a development HTTPS issuer and dedicated Temporal
-queues. Run the following steps from the repository root with a local Docker
+From the repository root, start the local stack with uv and a local Docker
 context.
-
-### 1. Configure the local environment
-
-Create the root `.env` if it is missing, then fill in the settings for your machine.
-
-```sh
-test -f .env || cp .env.example .env
-```
-
-For a fresh local database, use
-`DB_HOST=postgres`, `DB_DATABASE=hawki_rag`, and `POSTGRES_DB=${DB_DATABASE}`.
-Compose must resolve both database names to the same value. Keep the existing
-database name if the PostgreSQL volume is already initialized.
-
-Set `RAG_WORKER_CALLBACK_SECRET` in the root `.env`. The backend and activity
-workers use the same secret to sign and verify pipeline callbacks. If the setting
-is blank, generate a random value and save it in `.env`:
-
-```sh
-openssl rand -hex 32
-```
-
-On macOS, use `openssl rand -hex 32 | pbcopy` to copy the value without printing
-it in the terminal. Keep the value out of Git and shared logs.
-
-### 2. Generate local credentials and settings
-
-If the `hawki_backend_app` role already exists, make its current password
-available in `.secrets/local-api/runtime-db-password` with restrictive
-permissions before running the provisioning script. The former gateway
-credential directory may contain database or issuer material. Check its
-contents before retiring it.
-
-```sh
-(cd python_backend && uv sync --frozen)
-python_backend/.venv/bin/python scripts/setup/provision_local_api.py
-```
-
-The script generates Git-ignored issuer credentials and
-`.secrets/local-api/backend.env`. If Compose reports that `backend.env` is
-missing, complete this step before running `make up`.
-
-### 3. Start PostgreSQL and build the backend image
-
-The bootstrap runs in a temporary backend container and connects to PostgreSQL
-over the local Compose network.
-
-```sh
-make network
-docker compose -f docker-compose.yml -f docker-compose.local.yml up -d --wait postgres
-make build-backend
-```
-
-### 4. Bootstrap the local PostgreSQL database
-
-Run the local bootstrap helper for a fresh database or to apply the current
-schema and runtime grants. It migrates the `hawki_backend` schema, provisions
-the restricted application role, and verifies historical public table counts
-before and after the migration.
-
-```sh
-docker compose -f docker-compose.yml -f docker-compose.local.yml \
-  run --rm --no-deps -T --entrypoint python \
-  -e RAWKI_LOCAL_DATABASE_BOOTSTRAP=true \
-  -v "$PWD:/workspace:ro" \
-  rag_backend /workspace/scripts/setup/bootstrap_local_database.py
-```
-
-Expect `"revision_after": "0009"` and `"runtime_role_check": "PASS"`.
-
-### 5. Start and verify the stack
-
-After bootstrap passes, start the actual backend and workers. For routine
-restarts, start here with the existing credentials and schema.
 
 ```sh
 make up
 make health
 ```
+
+Without a root `.env`, the Makefile uses `.env.example`. Its PostgreSQL and
+Neo4j passwords default to `change_me` for disposable development. To customize
+an installation, start with a copy of the template and set the desired
+values before initialization. Preserve the existing database name and
+credentials when reusing an initialized volume.
+
+`make up` provisions a local HTTPS issuer, service client secrets, a random
+worker callback secret, and the restricted PostgreSQL runtime credential.
+The credential material lives in the ignored `.secrets/local-api/` directory.
+Keep that directory with the database. The next startup reuses its
+credentials. A callback secret set in the project environment takes
+precedence over the generated default.
+
+PostgreSQL and Temporal use the configured local database administrator.
+The local bootstrap uses that account to run Alembic and grant
+`hawki_backend_app` access to the application schema. FastAPI uses only the
+restricted login. Fresh setups store its password in the generated
+`backend.env` DSN. Provisioning can also recover the password from the old
+`runtime-db-password` file. An explicit local runtime DSN overrides generation
+and must specify the restricted role on the configured local database.
+
+### Existing databases
+
+Startup checks the runtime role and schema. It automatically initializes an
+empty database. For an existing schema or a database containing historical
+public objects, restore the current runtime credentials if they were lost.
+Use the explicit bootstrap below when applying a local schema upgrade or
+repairing runtime grants. The bootstrap preserves existing passwords.
+Use the same Compose files and project environment as your local stack.
+
+```sh
+docker compose -f docker-compose.yml -f docker-compose.local.yml \
+  -f docker-compose.maintenance.yml run --rm --no-deps -T --entrypoint python \
+  -e RAWKI_LOCAL_DATABASE_BOOTSTRAP=true \
+  -v "$PWD:/workspace:ro" \
+  rag_backend /workspace/scripts/setup/bootstrap_local_database.py
+```
+
+On first initialization, Alembic looks for a mounted, empty `/shared` and an
+untouched application database with no user schemas or public relations. It
+pairs them with a random identifier in a schema comment owned by the migration
+role and in `/shared/.rawki-installation`. This is installation metadata.
+Developers can ingest documents immediately. Back up the shared volume and
+database together.
+
+Both Compose deployments look for preserved evidence in
+`/shared/.historical-orphans`. Set `RAG_BACKEND_HISTORICAL_ARCHIVE_ROOT` only
+to select a different evidence location. A missing default archive is accepted
+only with matching installation identifiers and no public historical relations.
+Empty, malformed or missing configured evidence on a migrated installation
+blocks admission. For a standalone backend, explicitly pass the archive path
+used by its deployment. Existing installations without a marker stay on the archive
+path, including installations that previously used an empty override. Restore
+their verified evidence before ingesting. For a fresh production installation,
+mount its empty shared volume at `/shared` during the initial Alembic upgrade.
+
+The [environment inventory](../Reference/environment_inventory.md) lists runtime
+consumers, defaults, deployment scope and settings found only in old templates.
 
 To run the local deployment configuration tests:
 
@@ -153,29 +136,22 @@ itself is missing, check which database the existing volume contains. Changing
 
 ### Troubleshoot callback readiness
 
-If live readiness reports `"callback_secret": "FAIL"`, the backend container
-received a missing or blank `RAG_WORKER_CALLBACK_SECRET`. Set it in the root
-`.env` as described in step 1. If the images already exist, apply the updated
-environment to the backend and workers and rerun readiness:
-
-```sh
-make up BUILD_STACK=0
-docker exec rag_backend python -m hawki_backend.readiness --live
-```
-
-Expect `"callback_secret": "PASS"`. The callback secret has its own setting
-in `.env`, so changing it does not require regenerating
-`.secrets/local-api/backend.env` or bootstrapping PostgreSQL.
+If readiness reports `"callback_secret": "FAIL"`, run `make up BUILD_STACK=0`
+to provision the default and recreate affected services. The generated default
+lives in `.secrets/local-api/worker-callback.env`. Keep it on restart. When
+setting an explicit value, recreate the backend and workers together so they
+use the same signing key.
 
 ### Reranking in local development
 
-Default startup skips the standalone `rag_reranker` container and its Hugging
-Face cache. For SDK reranking, set `RAG_BACKEND_QUERY_RERANKER=external` and
+The local template defaults to `RAG_BACKEND_QUERY_RERANKER=none` and skips the
+standalone `rag_reranker` container and its Hugging Face cache. For SDK reranking, set `RAG_BACKEND_QUERY_RERANKER=external` and
 `RERANKER_PROVIDER=litellm`, then configure the provider model and credentials.
 See the [reranking settings](5_environment_db_queue.md#reranking).
 
 To use the standalone Cohere-compatible endpoint at
-`http://rag_reranker/v1/rerank`, set `RERANKER_PROVIDER=cohere` and enable the
+`http://rag_reranker/v1/rerank`, set `RAG_BACKEND_QUERY_RERANKER=external` and
+`RERANKER_PROVIDER=cohere`, then enable the
 `local-reranker` profile. The container uses an external model cache. Create it
 once in the Docker context used for local development.
 
@@ -234,8 +210,7 @@ embedding models. The inventory check makes no inference requests.
 
 To start the local stack with external model endpoints, set the provider,
 aliases, and credentials in the project environment. After changing model
-settings, rerun `scripts/setup/provision_local_api.py` to update the generated local
-backend configuration.
+settings, run the ordinary startup command to refresh the generated local configuration.
 
 ```sh
 make up WITH_OLLAMA=0
@@ -243,7 +218,7 @@ make health WITH_OLLAMA=0
 ```
 
 `make up` keeps local Ollama enabled by default. With `WITH_OLLAMA=0`, it applies
-`docker-compose.external-models.yml` after the other overlays and omit local
+`docker-compose.external-models.yml` after the other overlays and omits local
 Ollama startup and model pulls. The external model overlay can also be used
 directly with Compose. For remote Ollama, set `OLLAMA_API_URL` to its `/api`
 endpoint. SDK reranking uses its own

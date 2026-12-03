@@ -651,3 +651,21 @@ def test_wait_advances_only_confirmed_pending_replacement(runner, backend, monke
     assert start(cli, "--wait") == 0
     assert len(replacements) == 2 and replacements[0] == replacements[1]
     assert len(crawler.submissions) == 2
+
+
+def test_cli_crawler_url_precedence_and_credential_scope(monkeypatch):
+    monkeypatch.syspath_prepend(str(ROOT / "scripts" / "crawler"))
+    import run_crawler as cli
+
+    monkeypatch.setenv("CUSTOM_CRAWLER_URL", "https://old.example")
+    monkeypatch.setenv("CUSTOM_CRAWLER_API_KEY", "worker-only")
+    monkeypatch.delenv("EXTERNAL_SCRAPER_URL", raising=False)
+    monkeypatch.delenv("EXTERNAL_SCRAPER_TOKEN", raising=False)
+    old = cli.crawler_endpoint()
+    assert old.base == "https://old.example"
+    assert old.headers() == {}
+    monkeypatch.setenv("EXTERNAL_SCRAPER_URL", "https://new.example")
+    monkeypatch.setenv("EXTERNAL_SCRAPER_TOKEN", "cli-token")
+    new = cli.crawler_endpoint()
+    assert new.base == "https://new.example"
+    assert new.headers() == {"Authorization": "Bearer cli-token"}

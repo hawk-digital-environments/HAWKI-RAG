@@ -19,6 +19,7 @@ The SDK can call a provider directly. These examples use provider-issued keys.
 | `cohere/rerank-v3.5` | `COHERE_API_KEY` |
 | `jina_ai/jina-reranker-v3` | `JINA_AI_API_KEY` |
 | `voyage/rerank-2.5` | `VOYAGE_API_KEY` |
+| `together_ai/<model>` | `TOGETHERAI_API_KEY` |
 
 For an existing LiteLLM gateway, use `RERANKER_MODEL=litellm_proxy/<alias>`,
 `LITELLM_PROXY_API_BASE`, and `LITELLM_PROXY_API_KEY`. The base may include a
@@ -64,3 +65,5 @@ For a cached-weight smoke test, sync the package's `local-cpu` extra and run
 from `python_rag`. The test requires the Mixedbread model in the Hugging Face
 cache and runs offline. The standalone HTTP service supports optional startup
 inference through `HAWKI_RERANKER_PRELOAD=true`; the default loads on demand.
+
+For a supported AWS-backed SDK route, inject `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` into the inference client. Temporary credentials also use `AWS_SESSION_TOKEN`. The SDK can read `AWS_REGION` or `AWS_DEFAULT_REGION`. The Compose backend adapter accepts these optional values. A separately managed gateway owns its own cloud credentials.

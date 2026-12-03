@@ -580,3 +580,13 @@ def test_converter_prepares_direct_upload_without_scraper(tmp_path, monkeypatch)
             settings=settings(),
             dependencies=dependencies,
         )
+
+
+def test_converter_url_preserves_fallback_and_canonical_precedence(monkeypatch):
+    from hawki_converter_worker.settings import ConverterSettings
+
+    monkeypatch.setenv("FILE_CONVERTER_BASE_URL", "https://legacy.example")
+    monkeypatch.delenv("EXTERNAL_CONVERTER_URL", raising=False)
+    assert ConverterSettings.from_env().converter_url == "https://legacy.example"
+    monkeypatch.setenv("EXTERNAL_CONVERTER_URL", "https://converter.example/v2")
+    assert ConverterSettings.from_env().converter_url == "https://converter.example/v2"

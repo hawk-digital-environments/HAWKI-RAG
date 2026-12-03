@@ -74,11 +74,11 @@ def test_backend_requires_live_readiness_and_removed_services_cannot_start() -> 
 def test_writable_python_roles_use_root_bootstrap_and_nonroot_runtime_contract() -> (
     None
 ):
-    runtime_env = ENV_EXAMPLE_FILE.read_text(encoding="utf-8")
+    runtime_env = (ROOT / "docker/env/identity.env").read_text(encoding="utf-8")
     permissions_hook = PYTHON_PERMISSIONS_HOOK.read_text(encoding="utf-8")
 
-    assert re.search(r"(?m)^PUID=[1-9][0-9]*$", runtime_env)
-    assert re.search(r"(?m)^PGID=[1-9][0-9]*$", runtime_env)
+    assert "PUID=${PUID:-1000}" in runtime_env.splitlines()
+    assert "PGID=${PGID:-1000}" in runtime_env.splitlines()
     assert 'shared_gid="${PIPELINE_SHARED_STORAGE_GID:-}"' in permissions_hook
     assert 'usermod --append --groups "$shared_group" www-data' in permissions_hook
     assert 'chown -R www-data:www-data "$writable_dir"' in permissions_hook
@@ -99,16 +99,16 @@ def test_writable_python_roles_use_root_bootstrap_and_nonroot_runtime_contract()
             "service_started" if name == "scraper_worker" else "service_healthy"
         )
         assert f"rag_backend:\n        condition: {backend_condition}" in service
-        assert '  - "${PGID}"' in service
+        assert '  - "${PGID:-1000}"' in service
 
 
 def test_compose_keeps_security_settings_server_side() -> None:
     base_compose = COMPOSE_FILE.read_text(encoding="utf-8")
-    assert "x-service-env: &service_env" in base_compose
-    assert "${RAG_COMPOSE_ENV_FILE:-.env}" in base_compose
+    assert "x-service-env: &service_env" not in base_compose
+    assert "${RAG_COMPOSE_ENV_FILE:-.env}" not in base_compose
     backend = _service_block("rag_backend")
-    backend_env = (ROOT / "docker/env/backend.env").read_text()
-    assert "./docker/env/backend.env" in backend
+    backend_env = (ROOT / "_docker_production/env/backend.env").read_text()
+    assert "./_docker_production/env/backend.env" in backend
     assert "RAG_BACKEND_SERVICE_ONLY=true" in backend_env.splitlines()
     assert "RAG_BACKEND_REQUIRE_READY_SCHEMA=true" in backend_env.splitlines()
     callback_env = (ROOT / "docker/env/worker-callback.env").read_text()
@@ -130,7 +130,7 @@ def test_neo4j_receives_only_its_server_auth_adapter() -> None:
     neo4j_env = NEO4J_ENV_FILE.read_text(encoding="utf-8")
 
     assert "env_file:\n      - docker/env/neo4j.env" in neo4j
-    assert "NEO4J_AUTH=${NEO4J_USER}/${NEO4J_PASSWORD}" in neo4j_env
+    assert "NEO4J_AUTH=${NEO4J_USER:-neo4j}/${NEO4J_PASSWORD:-change_me}" in neo4j_env
     assert "NEO4J_HTTP_URL" not in neo4j_env
     assert "NEO4J_URI" not in neo4j_env
 

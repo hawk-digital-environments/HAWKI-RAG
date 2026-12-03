@@ -86,7 +86,7 @@ class QdrantReliabilityCharacterizationTests(unittest.TestCase):
                 "QDRANT_TIMEOUT": "bad",
                 "QDRANT_RETRY_ATTEMPTS": "5",
             },
-            clear=False,
+            clear=True,
         ):
             settings = qdrant_settings_from_env()
 

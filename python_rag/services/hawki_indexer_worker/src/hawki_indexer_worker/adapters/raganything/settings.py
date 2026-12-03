@@ -76,8 +76,6 @@ class RagAnythingGraphSettings:
     neo4j_user: str
     neo4j_username: str
     neo4j_password: str
-    neo4j_bolt_url: str
-    neo4j_http_url: str
     neo4j_database: str
 
 
@@ -124,7 +122,5 @@ def load_raganything_graph_settings() -> RagAnythingGraphSettings:
         neo4j_user=os.environ.get("NEO4J_USER", "").strip(),
         neo4j_username=os.environ.get("NEO4J_USERNAME", "").strip(),
         neo4j_password=os.environ.get("NEO4J_PASSWORD", "").strip(),
-        neo4j_bolt_url=os.environ.get("NEO4J_BOLT_URL", "").strip(),
-        neo4j_http_url=os.environ.get("NEO4J_HTTP_URL", "").strip(),
         neo4j_database=os.environ.get("NEO4J_DATABASE", "").strip(),
     )

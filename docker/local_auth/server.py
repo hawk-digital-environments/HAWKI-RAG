@@ -9,30 +9,32 @@ from contextlib import asynccontextmanager
 import hashlib
 import hmac
 import json
-import os
 from pathlib import Path
 import time
 from uuid import uuid4
 
+from cryptography.hazmat.primitives.serialization import load_pem_private_key
 from fastapi import FastAPI, HTTPException, Request
 import jwt
 
+MATERIAL = Path("/run/rawki-local-auth")
 ISSUER = "https://rawki-local-auth:8443"
 
 
 @asynccontextmanager
 async def lifespan(application: FastAPI):
-    if os.environ.get("RAWKI_LOCAL_AUTH_ENABLED") != "true":
-        raise RuntimeError("The local service issuer must be explicitly enabled")
-    root = Path(os.environ["RAWKI_LOCAL_AUTH_DIRECTORY"])
-    config = json.loads((root / "issuer.json").read_text(encoding="utf-8"))
+    config = json.loads((MATERIAL / "issuer.json").read_text(encoding="utf-8"))
     if config.get("issuer") != ISSUER:
         raise RuntimeError("Only the local development issuer is permitted")
     application.state.config = config
-    application.state.key = (root / "signing.pem").read_bytes()
-    application.state.jwks = json.loads(
-        (root / "jwks.json").read_text(encoding="utf-8")
+    signing_key = load_pem_private_key(
+        (MATERIAL / "signing.pem").read_bytes(), password=None
     )
+    public = jwt.algorithms.RSAAlgorithm.to_jwk(signing_key.public_key(), as_dict=True)
+    application.state.key = signing_key
+    application.state.jwks = {
+        "keys": [{**public, "kid": config["kid"], "alg": "RS256", "use": "sig"}]
+    }
     yield
 
 

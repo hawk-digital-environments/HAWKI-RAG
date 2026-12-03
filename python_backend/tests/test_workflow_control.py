@@ -567,7 +567,8 @@ def test_backend_runtime_has_no_worker_dependency():
     assert "hawki-workflow-worker" not in metadata
     assert "hawki-indexer-worker" not in metadata
     assert (
-        "RAG_BACKEND_SERVICE_ONLY=true" in (root.parent / ".env.example").read_text()
+        "RAG_BACKEND_SERVICE_ONLY=true"
+        in (root.parent / "_docker_production/env/backend.env").read_text()
     )
 
 

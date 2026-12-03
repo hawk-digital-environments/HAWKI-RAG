@@ -211,7 +211,7 @@ def test_write_privilege_missing_fails_without_mutation(missing):
         value = True
         if "CREATE" in sql:
             value = False
-        elif params and params.get("privilege") == missing:
+        elif params and missing in params.get("privileges", ()):
             value = False
         elif missing == "USAGE" and "schema_privilege" in sql:
             value = False
@@ -446,22 +446,27 @@ def test_current_template_requires_services_without_migration_selectors():
     root = Path(__file__).resolve().parents[2]
     template = dict(
         line.split("=", 1)
-        for line in (root / ".env.example").read_text().splitlines()
-        if line and not line.startswith("#")
+        for line in (root / "_docker_production/env/backend.env")
+        .read_text()
+        .splitlines()
+        if "=" in line and not line.startswith("#")
     )
     assert all(
         template[name] == "true"
         for name in ENABLE_FLAGS
         if name != "RAG_BACKEND_URL_INGESTION_ENABLED"
     )
-    assert template["RAG_BACKEND_URL_INGESTION_ENABLED"] == "false"
+    assert (
+        template["RAG_BACKEND_URL_INGESTION_ENABLED"]
+        == "${RAG_BACKEND_URL_INGESTION_ENABLED:-false}"
+    )
     assert template["RAG_BACKEND_QUERY_DATASET_SOURCE"] == "database"
     assert "RAG_BACKEND_QUERY_DATASETS" not in template
     assert template["RAG_BACKEND_SERVICE_ONLY"] == "true"
-    assert set(json.loads(template["RAG_BACKEND_AUTH_CLIENTS"]).values()) == {
-        "service"
-    }
-    assert template["RAG_BACKEND_DB_DSN"].startswith("postgresql+psycopg://")
+    production = (root / "_docker_production/env/backend-production.env").read_text()
+    assert "RAG_BACKEND_AUTH_CLIENTS=${RAG_BACKEND_AUTH_CLIENTS:?" in production
+    # Local provisioning generates the restricted login's DSN.
+    assert "RAG_BACKEND_DB_DSN" not in template
     assert template["RAG_BACKEND_DATASET_CLEANUP_ENABLED"] == "false"
     assert not any(name.startswith("RAG_QUERY_BFF_") for name in template)
     assert not any(name.endswith("_BACKEND") for name in template)

@@ -239,3 +239,38 @@ def test_scoped_collection_cannot_be_replaced_or_fall_back() -> None:
         client.set_collection("dataset-b")
     with pytest.raises(ScopedCollectionNotReadyError, match="not ready"):
         client.search([0.1, 0.2], top_k=2)
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        "https://qdrant.test",
+        "https://[2001:db8::1]:7443/proxy",
+        "http://localhost:7444",
+    ],
+)
+def test_canonical_qdrant_endpoint_preserves_route_and_client_key(endpoint):
+    from hawki_vector_store.settings import qdrant_settings_from_env
+
+    settings = qdrant_settings_from_env(
+        {
+            "QDRANT_HTTP_URL": endpoint + "/",
+            "QDRANT_API_KEY": "scoped",
+            "QDRANT__SERVICE__API_KEY": "server",
+        }
+    )
+    assert settings.base_url == endpoint
+    assert settings.api_key == "scoped"
+
+
+def test_legacy_qdrant_components_accept_ipv6_and_reject_conflicting_destinations():
+    from hawki_vector_store.settings import qdrant_settings_from_env
+
+    old = {
+        "QDRANT_SCHEME": "https",
+        "QDRANT_HOST": "2001:db8::42",
+        "QDRANT_PORT": "7543",
+    }
+    assert qdrant_settings_from_env(old).base_url == "https://[2001:db8::42]:7543"
+    with pytest.raises(ValueError, match="conflict"):
+        qdrant_settings_from_env(old | {"QDRANT_HTTP_URL": "https://other.example"})

@@ -8,9 +8,14 @@ The schema is created before Alembic creates its version table, because the
 version table has to live in a schema that already exists.
 """
 
-from alembic import context
-from sqlalchemy import engine_from_config, pool, text
+import os
+from uuid import uuid4
 
+from alembic import context
+from sqlalchemy import create_engine, pool, text
+from sqlalchemy.engine import Connection
+
+from hawki_backend.historical_archive import INSTALLATION_MARKER, EMPTY_DATABASE
 from hawki_backend.persistence.schema import SCHEMA_NAME, metadata
 from hawki_backend.text_ingestion.schema import (  # noqa: F401
     ingest_text_events,
@@ -26,14 +31,6 @@ config = context.config
 target_metadata = metadata
 
 
-def _owned_schema_of(object_: object) -> str | None:
-    """Return the schema an object belongs to, whatever kind of object it is."""
-    schema = getattr(object_, "schema", None)
-    if schema is None:
-        schema = getattr(getattr(object_, "table", None), "schema", None)
-    return schema
-
-
 def _include_owned_object(
     object_: object,
     name: str | None,
@@ -46,7 +43,10 @@ def _include_owned_object(
     The comparison runs over every schema. Exclude historical tables and
     objects outside the operational schema.
     """
-    return _owned_schema_of(object_) == SCHEMA_NAME
+    schema = getattr(object_, "schema", None)
+    if schema is None:
+        schema = getattr(getattr(object_, "table", None), "schema", None)
+    return schema == SCHEMA_NAME
 
 
 def _database_url() -> str:
@@ -73,36 +73,56 @@ def run_migrations_offline() -> None:
         context.run_migrations()
 
 
-def run_migrations_online() -> None:
-    """Run the migrations against a live database."""
-    configuration = config.get_section(config.config_ini_section, {})
-    configuration["sqlalchemy.url"] = _database_url()
-    connectable = engine_from_config(
-        configuration,
-        prefix="sqlalchemy.",
-        poolclass=pool.NullPool,
+def _migrate(connection: Connection) -> None:
+    context.configure(
+        connection=connection,
+        target_metadata=target_metadata,
+        version_table_schema=SCHEMA_NAME,
+        include_schemas=True,
+        include_object=_include_owned_object,
+        compare_type=True,
     )
-    with connectable.connect() as connection:
-        # The schema has to exist before Alembic can create its version
-        # table inside it.
-        connection.execute(text(f"CREATE SCHEMA IF NOT EXISTS {SCHEMA_NAME}"))
-        # The search path is set to the schema the backend owns, so that a
-        # migration only ever creates, alters or drops objects in it. The
-        # connection of the running service does not need this: its queries
-        # name the schema explicitly.
-        connection.execute(text(f"SET search_path TO {SCHEMA_NAME}"))
-        connection.commit()
-        context.configure(
-            connection=connection,
-            target_metadata=target_metadata,
-            version_table_schema=SCHEMA_NAME,
-            include_schemas=True,
-            include_object=_include_owned_object,
-            compare_type=True,
+    with context.begin_transaction():
+        # Create Alembic's version schema and scope unqualified SQL to it.
+        volume = INSTALLATION_MARKER.parent
+        fresh = (
+            volume.is_mount()
+            and not any(volume.iterdir())
+            and connection.scalar(text(EMPTY_DATABASE))
         )
-        with context.begin_transaction():
-            context.run_migrations()
-    connectable.dispose()
+        connection.execute(text(f"CREATE SCHEMA IF NOT EXISTS {SCHEMA_NAME}"))
+        connection.execute(text(f"SET LOCAL search_path TO {SCHEMA_NAME}"))
+        context.run_migrations()
+        if (
+            fresh
+            and not any(volume.iterdir())
+            and connection.scalar(
+                text(f"SELECT to_regclass('{SCHEMA_NAME}.datasets') IS NOT NULL")
+            )
+        ):
+            # Only the first migration can pair an untouched database and volume.
+            # A rolled back transaction leaves an unauthoritative file.
+            identity = uuid4().hex
+            with INSTALLATION_MARKER.open("x", encoding="ascii") as marker:
+                marker.write(identity)
+                os.fchmod(marker.fileno(), 0o444)
+            connection.execute(
+                text(f"COMMENT ON SCHEMA {SCHEMA_NAME} IS 'rawki-fresh:{identity}'")
+            )
+
+
+def run_migrations_online() -> None:
+    """Use the caller's transaction for local setup, or the explicit migration DSN."""
+    connection = config.attributes.get("connection")
+    if connection is not None:
+        _migrate(connection)
+        return
+    engine = create_engine(_database_url(), poolclass=pool.NullPool)
+    try:
+        with engine.begin() as connection:
+            _migrate(connection)
+    finally:
+        engine.dispose()
 
 
 if context.is_offline_mode():

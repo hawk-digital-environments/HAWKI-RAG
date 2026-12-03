@@ -51,8 +51,7 @@ For a URL task, put the option inside `metadata`.
 Omitting `graph` on a managed replacement keeps the document's previous
 setting. An explicit `true` requires a graph scope on the dataset. FastAPI
 records the selection in the workflow input. The Python API derives these
-defaults from the request and document record independently of the legacy
-`RAG_INGEST_GRAPH` entry in the root environment template.
+defaults from the request and document record.
 
 A converted document marked `converter_fallback=raganything_passthrough` can
 also enable graph processing for its batch. The historical `IngestTextWorkflow`

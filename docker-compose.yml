@@ -1,9 +1,16 @@
-x-service-env: &service_env
-  env_file:
-    - &project_env ${RAG_COMPOSE_ENV_FILE:-.env}
+x-local-provisioning:
+  DB_HOST: "${DB_HOST:-postgres}"
+  DB_DATABASE: "${POSTGRES_DB:-${DB_DATABASE:-hawki_rag}}"
+  RAG_BACKEND_DB_DSN: "${RAG_BACKEND_DB_DSN:-}"
+  RAG_BACKEND_QUERY_MODELS: "${RAG_BACKEND_QUERY_MODELS:-}"
+  OLLAMA_EMBED_MODEL: &OLLAMA_EMBED_MODEL "${OLLAMA_EMBED_MODEL:-bge-m3}"
+  OLLAMA_RAG_MODEL: &OLLAMA_RAG_MODEL "${OLLAMA_RAG_MODEL:-llama3.1:8b}"
+  OLLAMA_VISION_MODEL: &OLLAMA_VISION_MODEL "${OLLAMA_VISION_MODEL:-qwen2.5vl:7b}"
+  RAG_BACKEND_DATASET_EMBEDDING_PROVIDER: "${RAG_BACKEND_DATASET_EMBEDDING_PROVIDER:-ollama}"
+  RAG_BACKEND_DATASET_EMBEDDING_MODEL: "${RAG_BACKEND_DATASET_EMBEDDING_MODEL:-}"
 
 x-ollama-base: &ollama_base
-  <<: *service_env
+  env_file: [./docker/env/ollama.env]
   volumes:
     - ollama:/root/.ollama
     - ./scripts/deployment/gpu_guard.sh:/usr/local/bin/gpu_guard.sh:ro
@@ -28,7 +35,8 @@ services:
   # PostgreSQL: Python operational schema, frozen public history and Temporal
   # -------------------------------------------------
   postgres:
-    <<: *service_env
+    env_file:
+      - ./docker/env/postgres.env
     image: postgres:16
     container_name: hawki_rag_postgres
     restart: always
@@ -49,7 +57,9 @@ services:
   # Temporal Server
   # -------------------------------------------------
   temporal:
-    <<: *service_env
+    env_file:
+      - ./_docker_production/env/temporal-server.env
+      - ./docker/env/temporal.env
     image: temporalio/auto-setup:1.25.2
     container_name: temporal
     restart: unless-stopped
@@ -83,7 +93,6 @@ services:
   # Neo4j Graph DB
   # -------------------------------------------------
   neo4j:
-    <<: *service_env
     image: neo4j:5.22
     container_name: neo4j
     # Neo4j converts every NEO4J_* variable into a server setting. Use a
@@ -133,7 +142,15 @@ services:
   # Service JWT validation and signed Python callbacks are mandatory.
   # -------------------------------------------------
   rag_backend:
-    <<: *service_env
+    env_file:
+      - ./docker/env/identity.env
+      - ./_docker_production/env/temporal-client.env
+      - ./_docker_production/env/model-stores.env
+      - ./docker/env/model-stores.env
+      - ./docker/env/worker-callback.env
+      - ./docker/env/converter-client.env
+      - ./docker/env/backend.env
+      - ./_docker_production/env/backend.env
     build:
       context: .
       dockerfile: python_backend/Dockerfile
@@ -141,15 +158,11 @@ services:
         RAG_BACKEND_RERANKER_EXTRA: ${RAG_BACKEND_RERANKER_EXTRA:-}
     image: hawki-backend:local
     pull_policy: never
-    env_file:
-      - *project_env
-      - ./docker/env/worker-callback.env
-      - ./docker/env/backend.env
     container_name: rag_backend
     volumes:
       - shared_storage:/shared
     group_add:
-      - "${PGID}"
+      - "${PGID:-1000}"
     depends_on:
       postgres:
         condition: service_healthy
@@ -172,7 +185,15 @@ services:
   # Python Temporal workers send signed callbacks directly to Python.
   # -------------------------------------------------
   workflow_worker:
-    <<: *service_env
+    environment:
+      OLLAMA_EMBED_MODEL: *OLLAMA_EMBED_MODEL
+      OLLAMA_RAG_MODEL: *OLLAMA_RAG_MODEL
+      OLLAMA_VISION_MODEL: *OLLAMA_VISION_MODEL
+      OLLAMA_API_URL: "${OLLAMA_API_URL:-http://hawki_ollama:11434/api}"
+    env_file:
+      - ./docker/env/identity.env
+      - ./_docker_production/env/temporal-client.env
+      - ./_docker_production/env/workflow-worker.env
     build:
       context: .
       dockerfile: python_rag/Dockerfile
@@ -189,10 +210,12 @@ services:
       - hawki-network
 
   scraper_worker:
-    <<: *service_env
     env_file:
-      - *project_env
+      - ./docker/env/identity.env
+      - ./_docker_production/env/temporal-client.env
+      - ./_docker_production/env/activity-worker.env
       - ./docker/env/worker-callback.env
+      - ./_docker_production/env/scraper-worker.env
       - path: ./.env.scraper-worker
         required: false
     build:
@@ -204,7 +227,7 @@ services:
     volumes:
       - shared_storage:/shared
     group_add:
-      - "${PGID}"
+      - "${PGID:-1000}"
     depends_on:
       rag_backend:
         condition: service_started
@@ -217,10 +240,13 @@ services:
       - hawki-network
 
   converter_worker:
-    <<: *service_env
     env_file:
-      - *project_env
+      - ./docker/env/identity.env
+      - ./_docker_production/env/temporal-client.env
+      - ./_docker_production/env/activity-worker.env
       - ./docker/env/worker-callback.env
+      - ./_docker_production/env/converter-worker.env
+      - ./docker/env/converter-client.env
     build:
       context: .
       dockerfile: python_rag/Dockerfile
@@ -230,7 +256,7 @@ services:
     volumes:
       - shared_storage:/shared
     group_add:
-      - "${PGID}"
+      - "${PGID:-1000}"
     depends_on:
       rag_backend:
         condition: service_healthy
@@ -243,10 +269,15 @@ services:
       - hawki-network
 
   indexer_worker:
-    <<: *service_env
     env_file:
-      - *project_env
+      - ./docker/env/identity.env
+      - ./_docker_production/env/temporal-client.env
+      - ./_docker_production/env/activity-worker.env
       - ./docker/env/worker-callback.env
+      - ./_docker_production/env/model-stores.env
+      - ./docker/env/model-stores.env
+      - ./_docker_production/env/indexer-worker.env
+      - ./docker/env/local-indexer.env
     build:
       context: .
       dockerfile: python_rag/Dockerfile
@@ -258,7 +289,7 @@ services:
     volumes:
       - shared_storage:/shared
     group_add:
-      - "${PGID}"
+      - "${PGID:-1000}"
     depends_on:
       rag_backend:
         condition: service_healthy

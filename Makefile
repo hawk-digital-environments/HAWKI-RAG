@@ -21,7 +21,7 @@ SHELL := /bin/bash
 # Compose executable, environment, and file layers.
 COMPOSE_BIN ?= docker compose
 COMPOSE_PARALLEL_LIMIT ?= 1
-ENV_FILE ?= .env
+ENV_FILE ?= $(if $(wildcard .env),.env,.env.example)
 BUILD_STACK ?= 1
 HOST_OS := $(shell uname -s)
 BASE_COMPOSE_FILE ?= docker-compose.yml
@@ -95,8 +95,7 @@ endif
 # Canonical wrapper used by every Compose-backed command.
 COMPOSE_CMD = $(COMPOSE_ENV_PREFIX) \
 	COMPOSE_PARALLEL_LIMIT=$(COMPOSE_PARALLEL_LIMIT) \
-	COMPOSE_FILE=$(COMPOSE_FILE_LIST) \
-	RAG_COMPOSE_ENV_FILE="$(ENV_FILE)" \
+	COMPOSE_FILE=$(COMPOSE_FILE_LIST)$(1) \
 	$(if $(strip $(COMPOSE_PROFILES)),COMPOSE_PROFILES=$(COMPOSE_PROFILES)) \
 	$(COMPOSE_BIN) --env-file $(ENV_FILE)
 
@@ -188,13 +187,17 @@ migrate: ## Explicit Python schema migration using an operator-provided migratio
 
 up: network ## Start the local development stack.
 	@echo "$(GPU_MESSAGE) Python local development using $(ENV_FILE)."
+	@ENV_FILE="$(ENV_FILE)" uv run --frozen --project python_backend python scripts/setup/provision_local_api.py
 	@if [ "$(BUILD_STACK)" = "1" ]; then \
 		echo "Building stack images (COMPOSE_FILE=$(COMPOSE_FILE_LIST), profiles: $(if $(strip $(COMPOSE_PROFILES)),$(COMPOSE_PROFILES),none))..."; \
 		$(COMPOSE_CMD) build; \
 	else \
 		echo "Reusing existing development images (set BUILD_STACK=1 to rebuild them)."; \
 	fi
-	@echo "Starting the Python runtime; pre-provisioned schema, role and JWT readiness are required."
+	@$(COMPOSE_CMD) up -d --wait postgres
+	@$(call COMPOSE_CMD,$(COMPOSE_FILE_SEP)docker-compose.maintenance.yml) run --rm --no-deps -T --entrypoint python \
+		-e RAWKI_LOCAL_DATABASE_BOOTSTRAP=true -v "$(CURDIR):/workspace:ro" \
+		rag_backend /workspace/scripts/setup/bootstrap_local_database.py --fresh-only
 ifeq ($(WITH_OLLAMA),1)
 	@$(COMPOSE_CMD) up -d --wait $(OLLAMA_SERVICE)
 	@echo "Ensuring Ollama models are pulled..."

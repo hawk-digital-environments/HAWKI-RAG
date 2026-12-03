@@ -234,6 +234,7 @@ def test_text_on_uses_the_actual_runtime_feature_parser(qdrant):
 def test_dataset_catalog_remains_required_without_ingestion(qdrant, fault):
     env = qdrant.env | dict.fromkeys(ENABLE_FLAGS, "false")
     if fault == "destination":
+        env["QDRANT_HOST"] = "healthy"
         env["QDRANT_HTTP_URL"] = "http://broken:6333"
         with pytest.raises(ValueError, match="conflict"):
             readiness.qdrant_consumers(env)
@@ -265,10 +266,8 @@ def test_locking_tables_require_update(table):
         sql = str(statement)
         assert sql.startswith("SELECT")
         allowed = "'CREATE'" not in sql
-        if (
-            params
-            and params.get("table") == "hawki_backend." + table
-            and params.get("privilege") == "UPDATE"
+        if params and ("hawki_backend." + table, "UPDATE") in zip(
+            params.get("tables", ()), params.get("privileges", ()), strict=True
         ):
             allowed = False
         return SimpleNamespace(scalar_one=lambda: allowed)

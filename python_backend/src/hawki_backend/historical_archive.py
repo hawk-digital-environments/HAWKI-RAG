@@ -7,6 +7,18 @@ import os
 from pathlib import Path
 
 from fastapi import HTTPException
+from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
+
+from .persistence.engine import build_engine
+from .settings import DatabaseConfigurationError, load_database_settings
+
+PUBLIC_RELATIONS = """SELECT 1 FROM pg_class WHERE relnamespace='public'::regnamespace
+    AND relkind IN ('r','p','v','m','f','S')"""
+EMPTY_DATABASE = """SELECT NOT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname NOT IN
+    ('public','information_schema') AND nspname !~ '^pg_') AND NOT EXISTS (
+    SELECT 1 FROM pg_depend WHERE refclassid='pg_namespace'::regclass AND refobjid='public'::regnamespace)"""
+INSTALLATION_MARKER = Path("/shared/.rawki-installation")
 
 
 def validate_record(record: dict) -> None:
@@ -60,9 +72,42 @@ def require_unreserved(identifiers: Mapping[str, object]) -> None:
     configured = os.environ.get("RAG_BACKEND_HISTORICAL_ARCHIVE_ROOT")
     if not configured:
         return
+    default_root = INSTALLATION_MARKER.with_name(".historical-orphans")
     try:
         root = Path(configured)
-        if not root.is_absolute() or not root.is_dir():
+        try:
+            root.lstat()
+        except FileNotFoundError:
+            if root != default_root or INSTALLATION_MARKER.is_symlink():
+                raise ValueError("Missing historical archive") from None
+            if not INSTALLATION_MARKER.is_file():
+                raise ValueError("Missing installation identity")
+            # Only the migration role can attest a schema. The restricted
+            # login reads that attestation and checks for newly restored history.
+            with INSTALLATION_MARKER.open(encoding="ascii") as marker:
+                identity = marker.read(33)
+            if len(identity) != 32 or any(
+                c not in "0123456789abcdef" for c in identity
+            ):
+                raise ValueError("Invalid installation identity")
+            engine = build_engine(load_database_settings())
+            try:
+                with engine.connect() as connection:
+                    if (
+                        connection.scalar(
+                            text(
+                                "SELECT obj_description('hawki_backend'::regnamespace, 'pg_namespace') = :identity "
+                                f"AND NOT EXISTS ({PUBLIC_RELATIONS})"
+                            ),
+                            {"identity": "rawki-fresh:" + identity},
+                        )
+                        is True
+                    ):
+                        return
+            finally:
+                engine.dispose()
+            raise ValueError("Unverified installation") from None
+        if not root.is_absolute() or root.is_symlink() or not root.is_dir():
             raise ValueError("Archive storage is unavailable")
         records = []
         for path in sorted(root.glob("*.json")):
@@ -76,7 +121,14 @@ def require_unreserved(identifiers: Mapping[str, object]) -> None:
             records.append(record)
         if not records:
             raise ValueError("Configured archive has no evidence records")
-    except (OSError, ValueError, TypeError, AttributeError):
+    except (
+        OSError,
+        ValueError,
+        TypeError,
+        AttributeError,
+        DatabaseConfigurationError,
+        SQLAlchemyError,
+    ):
         raise HTTPException(503, "historical_archive_unavailable") from None
     for record in records:
         for kind, values in record["reserved_identifiers"].items():

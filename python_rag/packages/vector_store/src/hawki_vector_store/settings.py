@@ -3,23 +3,30 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Mapping
 from dataclasses import dataclass, field
+from urllib.parse import SplitResult, urlsplit
 
 
 @dataclass(frozen=True)
 class QdrantSettings:
     scheme: str
     host: str
-    port: int
+    port: int | None
     collection: str
     api_key: str | None
     timeout: float
     max_attempts: int
     retry_attempts_by_operation: dict[str, int] = field(default_factory=dict)
+    path_prefix: str = ""
 
     @property
     def base_url(self) -> str:
-        return f"{self.scheme}://{self.host}:{self.port}"
+        host = self.host
+        if ":" in host and not host.startswith("["):
+            host = f"[{host}]"
+        port = f":{self.port}" if self.port is not None else ""
+        return f"{self.scheme}://{host}{port}{self.path_prefix}"
 
 
 @dataclass(frozen=True)
@@ -37,6 +44,39 @@ class QdrantHTTPSettings:
     text_fallback_terms: int
     text_scroll_hard_cap: int
     text_scroll_batch: int
+
+
+def _qdrant_endpoint(source: Mapping[str, str]) -> SplitResult:
+    """Resolve the shared HTTP destination, including older component overrides."""
+    url = (source.get("QDRANT_HTTP_URL") or "").strip().rstrip("/")
+    if not url or any(
+        source.get(name) for name in ("QDRANT_SCHEME", "QDRANT_HOST", "QDRANT_PORT")
+    ):
+        host = source.get("QDRANT_HOST") or "qdrant"
+        if ":" in host and not host.startswith("["):
+            host = f"[{host}]"
+        port = _int_env("QDRANT_PORT", 6333, env=source)
+        legacy = f"{source.get('QDRANT_SCHEME') or 'http'}://{host}:{port}"
+        if url and url != legacy:
+            raise ValueError("Runtime Qdrant destinations conflict")
+        url = legacy
+    try:
+        parts = urlsplit(url)
+        if (
+            parts.scheme in {"http", "https"}
+            and parts.hostname
+            and parts.port != 0
+            and parts.username is None
+            and parts.password is None
+            and not parts.query
+            and not parts.fragment
+            and "\\" not in url
+            and not any(ord(char) <= 32 or ord(char) == 127 for char in url)
+        ):
+            return parts
+    except ValueError:
+        pass
+    raise ValueError("Invalid Qdrant HTTP endpoint")
 
 
 def qdrant_settings_from_env(env=None) -> QdrantSettings:
@@ -63,10 +103,12 @@ def qdrant_settings_from_env(env=None) -> QdrantSettings:
     collection_create_attempts = _int_env(
         "QDRANT_RETRY_ATTEMPTS_COLLECTION_CREATE", default_attempts, env=source
     )
+    endpoint = _qdrant_endpoint(source)
     return QdrantSettings(
-        scheme=source.get("QDRANT_SCHEME", "http"),
-        host=source.get("QDRANT_HOST", "qdrant"),
-        port=_int_env("QDRANT_PORT", 6333, env=source),
+        scheme=endpoint.scheme,
+        host=endpoint.hostname or "",
+        port=endpoint.port,
+        path_prefix=endpoint.path,
         collection=source.get("QDRANT_COLLECTION", "").strip(),
         api_key=source.get("QDRANT_API_KEY"),
         timeout=_float_env("QDRANT_TIMEOUT", 30.0, env=source),

@@ -1,12 +1,21 @@
 # Explicit local development only. Generate the ignored files first with
 # scripts/setup/provision_local_api.py. No production service or issuer is changed.
+x-local-queues: &local_queues
+  TEMPORAL_RAG_WORKFLOW_TASK_QUEUE: &workflow_queue rawki-local-workflow
+  TEMPORAL_RAG_SCRAPER_TASK_QUEUE: &scraper_queue rawki-local-scraper
+  TEMPORAL_RAG_CONVERTER_TASK_QUEUE: &converter_queue rawki-local-converter
+  TEMPORAL_RAG_INDEXER_TASK_QUEUE: &indexer_queue rawki-local-indexer
+  TEMPORAL_RAG_INGESTION_TASK_QUEUE: *indexer_queue
+
+x-local-callback: &local_callback
+  path: ./.secrets/local-api/worker-callback.env
+  required: false
+
 x-local-runtime-worker: &local_runtime_worker
-  env_file:
-    - ./docker/env/local-workers.env
   volumes:
     - shared_storage:/shared
   group_add: !override
-    - "${PGID}"
+    - "${PGID:-1000}"
   networks: [default, hawki-network]
   depends_on:
     rag_backend:
@@ -19,6 +28,8 @@ services:
   # and cannot consume these executions or adopt their ownership records.
   workflow_worker:
     <<: *local_runtime_worker
+    environment:
+      TEMPORAL_RAG_WORKFLOW_TASK_QUEUE: *workflow_queue
     image: hawki-rag-workflow-worker:local
     build:
       context: .
@@ -30,6 +41,9 @@ services:
 
   scraper_worker:
     <<: *local_runtime_worker
+    environment:
+      TEMPORAL_RAG_SCRAPER_TASK_QUEUE: *scraper_queue
+    env_file: [*local_callback]
     image: hawki-rag-scraper-worker:local
     build:
       context: .
@@ -41,6 +55,9 @@ services:
 
   converter_worker:
     <<: *local_runtime_worker
+    environment:
+      TEMPORAL_RAG_CONVERTER_TASK_QUEUE: *converter_queue
+    env_file: [*local_callback]
     image: hawki-rag-converter-worker:local
     build:
       context: .
@@ -49,6 +66,10 @@ services:
 
   indexer_worker:
     <<: *local_runtime_worker
+    environment:
+      TEMPORAL_RAG_INDEXER_TASK_QUEUE: *indexer_queue
+      TEMPORAL_RAG_INGESTION_TASK_QUEUE: *indexer_queue
+    env_file: [*local_callback]
     image: hawki-rag-indexer-worker:local
     build:
       context: .
@@ -71,8 +92,6 @@ services:
       - --ssl-certfile=/run/rawki-local-auth/server.pem
       - --ssl-keyfile=/run/rawki-local-auth/server.key
       - --no-access-log
-    env_file:
-      - ./docker/env/local-auth.env
     volumes:
       - ./docker/local_auth/server.py:/opt/rawki-local-auth/server.py:ro
       - ./.secrets/local-api/issuer:/run/rawki-local-auth:ro
@@ -87,14 +106,13 @@ services:
     restart: unless-stopped
 
   rag_backend:
+    environment: *local_queues
     env_file:
       - ./.secrets/local-api/backend.env
-      - ./docker/env/local-workers.env
       - ./docker/env/local-backend.env
-      - ./docker/env/worker-callback.env
-      - ./docker/env/backend.env
+      - *local_callback
     volumes:
-      - ./.secrets/local-api/ca-bundle.pem:/run/local-auth/ca-bundle.pem:ro
+      - ./.secrets/local-api/trust:/opt/rawki-trust:ro
     depends_on:
       rawki_local_auth:
         condition: service_healthy

@@ -62,11 +62,16 @@ def test_artifact_services_share_the_configured_persisted_root(service: str) -> 
     )
     environ = dict(
         line.split("=", 1)
-        for line in (REPOSITORY / ".env.example")
+        for line in (REPOSITORY / "_docker_production/env/backend.env")
         .read_text(encoding="utf-8")
         .splitlines()
         if line and not line.startswith("#") and "=" in line
     )
+    assert environ["RAG_TEMPORAL_SHARED_ROOT"] == "${RAG_TEMPORAL_SHARED_ROOT:-/shared}"
+    environ = {
+        "RAG_TEMPORAL_SHARED_ROOT": "/shared",
+        "RAG_BACKEND_TEXT_INGESTION_ENABLED": "true",
+    }
     managed_root = UploadStorage(environ["RAG_TEMPORAL_SHARED_ROOT"]).root
     text_root = Path(load_text_ingestion_settings(environ).shared_root)
     url_root = Path(load_url_ingestion_settings(environ).shared_root)
@@ -81,7 +86,7 @@ def test_backend_reuses_worker_permissions_after_volume_initialization() -> None
     )
     backend = compose["services"]["rag_backend"]
     worker = compose["services"]["converter_worker"]
-    assert backend["group_add"] == worker["group_add"] == ["${PGID}"]
+    assert backend["group_add"] == worker["group_add"] == ["${PGID:-1000}"]
     assert "hawki_rag_app" not in backend["depends_on"]
     backend_image = (REPOSITORY / "python_backend/Dockerfile").read_text(
         encoding="utf-8"
@@ -114,7 +119,17 @@ def test_backend_and_infrastructure_stay_private(compose_file):
     backend = services["rag_backend"]
     assert not backend.get("ports")
     assert set(backend.get("networks", ["default"])) == {"default"}
-    assert all("environment" not in service for service in services.values())
+    assert set(services.get("workflow_worker", {}).get("environment", {})) <= {
+        "OLLAMA_EMBED_MODEL",
+        "OLLAMA_RAG_MODEL",
+        "OLLAMA_VISION_MODEL",
+        "OLLAMA_API_URL",
+    }
+    assert all(
+        "environment" not in svc
+        for name, svc in services.items()
+        if name != "workflow_worker"
+    )
     runtime_env = (compose_file.parent / backend["env_file"][-1]).read_text()
     assert "RAG_BACKEND_SERVICE_ONLY=true" in runtime_env.splitlines()
     assert "RAG_BACKEND_REQUIRE_READY_SCHEMA=true" in runtime_env.splitlines()
@@ -168,3 +183,163 @@ def test_local_issuer_defaults_to_ollama_models_for_existing_configs(
     }
     assert settings["RAG_BACKEND_DATASET_EMBEDDING_PROVIDER"] == "ollama"
     assert settings["RAG_BACKEND_DATASET_EMBEDDING_MODEL"] == "embed"
+
+
+def test_local_provisioning_preserves_runtime_password_and_honors_override(
+    tmp_path, monkeypatch
+):
+    make_dsn = runpy.run_path(str(REPOSITORY / "scripts/setup/provision_local_api.py"))[
+        "runtime_dsn"
+    ]
+    monkeypatch.setitem(make_dsn.__globals__, "MATERIAL", tmp_path)
+    base = {"DB_DATABASE": "hawki_rag"}
+    previous = make_dsn(base, None)
+    assert make_dsn(base, previous) == previous
+    assert not list(tmp_path.iterdir())
+    (tmp_path / "runtime-db-password").write_text("existing/credential")
+    assert ":existing%2Fcredential@postgres:" in make_dsn(base, None)
+    explicit = previous.replace("hawki_rag", "custom")
+    assert make_dsn(base | {"RAG_BACKEND_DB_DSN": explicit}, previous) == explicit
+
+
+def test_local_callback_default_is_random_private_and_reused(tmp_path):
+    provision = runpy.run_path(
+        str(REPOSITORY / "scripts/setup/provision_local_api.py")
+    )["provision_callback_secret"]
+    provision(tmp_path)
+    path = tmp_path / "worker-callback.env"
+    original = path.read_text()
+    prefix = "RAG_WORKER_CALLBACK_SECRET=${RAG_WORKER_CALLBACK_SECRET:-"
+    assert original.startswith(prefix)
+    assert len(original.removeprefix(prefix).removesuffix("}\n")) >= 32
+    assert path.stat().st_mode & 0o777 == 0o600
+    provision(tmp_path)
+    assert path.read_text() == original
+
+
+@pytest.mark.parametrize("setting", ["ISSUER", "JWKS_URL"])
+def test_local_identity_endpoints_require_the_development_overlay(setting):
+    from hawki_backend.settings import AuthConfigurationError
+
+    env = {
+        "RAG_BACKEND_AUTH_ISSUER": "https://identity.example.test",
+        "RAG_BACKEND_AUTH_JWKS_URL": "https://identity.example.test/jwks.json",
+        "RAG_BACKEND_AUTH_AUDIENCE": "hawki-backend",
+        "RAG_BACKEND_AUTH_CLIENTS": '{"service":"service"}',
+    }
+    env["RAG_BACKEND_AUTH_" + setting] = "https://RAWKI-LOCAL-AUTH.:8443"
+    with pytest.raises(AuthConfigurationError, match="development trust bundle"):
+        load_auth_settings(env)
+    prod = (REPOSITORY / "_docker_production/env/backend.env").read_text()
+    assert "SSL_CERT_FILE" not in prod
+    assert "rawki-local-auth" not in prod
+
+
+def test_deployments_require_default_archive_even_for_blank_overrides():
+    relative = "_docker_production/env/backend.env"
+    for compose in ("docker-compose.yml", "_docker_production/docker-compose.yml"):
+        assert "env/backend.env" in (REPOSITORY / compose).read_text()
+    assert (
+        "RAG_BACKEND_HISTORICAL_ARCHIVE_ROOT=${RAG_BACKEND_HISTORICAL_ARCHIVE_ROOT:-/shared/.historical-orphans}"
+        in (REPOSITORY / relative).read_text().splitlines()
+    )
+
+
+def test_direct_text_inherits_destination_and_root_with_independent_credentials():
+    env = {
+        "QDRANT_HTTP_URL": "https://[::1]:7644/proxy",
+        "QDRANT_API_KEY": "catalog",
+        "RAG_TEMPORAL_SHARED_ROOT": "/artifacts",
+    }
+    settings = load_text_ingestion_settings(env)
+    assert (settings.shared_root, settings.qdrant_url, settings.qdrant_api_key) == (
+        "/artifacts",
+        env["QDRANT_HTTP_URL"],
+        "",
+    )
+    scoped = load_text_ingestion_settings(
+        env | {"RAG_BACKEND_TEXT_INGESTION_QDRANT_API_KEY": "direct"}
+    )
+    assert scoped.qdrant_api_key == "direct"
+    override = load_text_ingestion_settings(
+        env
+        | {
+            "RAG_BACKEND_TEXT_INGESTION_QDRANT_URL": "https://legacy.example",
+            "RAG_BACKEND_TEXT_INGESTION_SHARED_ROOT": "/old",
+        }
+    )
+    assert (override.shared_root, override.qdrant_url, override.qdrant_api_key) == (
+        "/old",
+        "https://legacy.example",
+        "",
+    )
+
+
+def test_local_reranker_preserves_the_previous_implicit_mode_on_upgrade(
+    tmp_path, monkeypatch
+):
+    resolver = runpy.run_path(str(REPOSITORY / "scripts/setup/provision_local_api.py"))[
+        "local_reranker_setting"
+    ]
+    generated = tmp_path / "backend.env"
+    monkeypatch.setitem(resolver.__globals__, "BACKEND_ENV", generated)
+    operator = tmp_path / ".env"
+    fresh = resolver(operator)
+    assert fresh == "RAG_BACKEND_QUERY_RERANKER=${RAG_BACKEND_QUERY_RERANKER:-none}"
+    generated.write_text("RAG_BACKEND_DB_DSN=old-fixture\n")
+    assert resolver(REPOSITORY / ".env.example") == fresh
+    legacy = resolver(operator)
+    assert (
+        legacy == "RAG_BACKEND_QUERY_RERANKER=${RAG_BACKEND_QUERY_RERANKER:-external}"
+    )
+    for stored in (legacy, fresh):
+        generated.write_text(stored + "\n")
+        assert resolver(operator) == stored
+
+
+@pytest.mark.parametrize("production", [False, True])
+def test_service_env_files_limit_credentials_to_their_consumers(production):
+    directory = REPOSITORY / "_docker_production" if production else REPOSITORY
+    services = yaml.safe_load((directory / "docker-compose.yml").read_text())[
+        "services"
+    ]
+    workflows = (
+        [
+            "hawki-rag-temporal-workflow-worker",
+            "hawki-rag-temporal-scraper-worker",
+            "hawki-rag-temporal-converter-worker",
+            "hawki-rag-indexer-worker",
+        ]
+        if production
+        else ["workflow_worker", "scraper_worker", "converter_worker", "indexer_worker"]
+    )
+    workflow, scraper, converter, indexer = workflows
+    owners = {
+        "POSTGRES_PASSWORD": {"postgres"},
+        "POSTGRES_PWD": {"temporal"},
+        "RAG_BACKEND_DB_DSN": {"rag_backend"},
+        "RAG_WORKER_CALLBACK_SECRET": {"rag_backend", scraper, converter, indexer},
+        "LITELLM_API_KEY": {"rag_backend", workflow, indexer},
+        "LITELLM_PROXY_API_KEY": {"rag_backend"},
+        "AWS_SECRET_ACCESS_KEY": {"rag_backend"},
+        "EXTERNAL_SCRAPER_TOKEN": {scraper},
+        "EXTERNAL_CONVERTER_TOKEN": {"rag_backend", converter},
+        "NEO4J_PASSWORD": {"rag_backend", indexer},
+        "QDRANT__SERVICE__API_KEY": {"qdrant"} if production else set(),
+    }
+    assigned = {}
+    for service, config in services.items():
+        keys = set(config.get("environment", {}))
+        for entry in config.get("env_file", []):
+            if isinstance(entry, dict):
+                assert service == scraper and entry["path"] == "./.env.scraper-worker"
+                continue
+            assert entry.endswith(".env") and "/env/" in entry
+            keys.update(
+                line.split("=", 1)[0]
+                for line in (directory / entry).read_text().splitlines()
+                if line and not line.startswith("#")
+            )
+        assigned[service] = keys
+    for secret, expected in owners.items():
+        assert {name for name, keys in assigned.items() if secret in keys} == expected
