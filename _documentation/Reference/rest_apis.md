@@ -4,7 +4,9 @@ The service API is available at `http://rag_backend/v1` from the private Docker 
 Read the machine-readable contract at `/v1/openapi.json`. Send the caller's
 issuer-provided service JWT as an `Authorization: Bearer` header on
 protected routes. Workers authenticate internal callbacks with separate signatures.
-Service-authenticated operational routes use their documented scopes.
+The generated schema includes graph operations, stats, and config. Graph
+reads require `rag:query` and an exact dataset query grant. Graph clearing,
+stats, and config require `rag:datasets:manage`.
 
 | Family | Current routes / authorization |
 | --- | --- |

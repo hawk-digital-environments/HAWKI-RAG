@@ -5,6 +5,7 @@ from collections.abc import Callable
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.security import HTTPBearer
 import sqlalchemy as sa
 from hawki_backend.workflow_control.schema import operations
 from hawki_backend.auth.dependencies import require_scopes
@@ -15,7 +16,29 @@ from .service import OpsService
 from .admission import finish_clear
 
 logger = logging.getLogger(__name__)
-router = APIRouter(prefix="/ops", tags=["graph-ops"])
+# Advertise bearer credentials in OpenAPI. The scoped dependencies below
+# continue to validate the header and enforce service and dataset access.
+router = APIRouter(
+    prefix="/ops",
+    tags=["graph-ops"],
+    dependencies=[
+        Depends(
+            HTTPBearer(
+                auto_error=False,
+                scheme_name="BearerAuth",
+                bearerFormat="JWT",
+                description=(
+                    "Service JWT with rag:query for graph reads or "
+                    "rag:datasets:manage for graph clear, stats, and config."
+                ),
+            )
+        )
+    ],
+    responses={
+        401: {"description": "Missing or invalid service JWT"},
+        403: {"description": "Insufficient scope"},
+    },
+)
 Reader = Annotated[AuthenticatedPrincipal, Depends(require_scopes("rag:query"))]
 Manager = Annotated[
     AuthenticatedPrincipal, Depends(require_scopes("rag:datasets:manage"))

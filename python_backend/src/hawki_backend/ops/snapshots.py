@@ -38,7 +38,7 @@ def payload(row, *, detail=False):
     return result
 
 
-@router.get("/graph/snapshots")
+@router.get("/graph/snapshots", include_in_schema=False)
 def listing(request: Request, principal: Reader, dataset_id: Dataset):
     ops = service(request)
     ops.dataset(principal, dataset_id)
@@ -52,7 +52,7 @@ def listing(request: Request, principal: Reader, dataset_id: Dataset):
         return {"ok": True, "snapshots": [payload(row) for row in rows]}
 
 
-@router.post("/graph/snapshots")
+@router.post("/graph/snapshots", include_in_schema=False)
 def create(request: Request, principal: Reader, body: SnapshotBody):
     ops = service(request)
     ops.dataset(principal, body.dataset_id)
@@ -81,8 +81,8 @@ def create(request: Request, principal: Reader, body: SnapshotBody):
     return {"ok": True, "snapshot": payload(row, detail=True)}
 
 
-@router.get("/graph/snapshots/{snapshot_id}")
-@router.delete("/graph/snapshots/{snapshot_id}")
+@router.get("/graph/snapshots/{snapshot_id}", include_in_schema=False)
+@router.delete("/graph/snapshots/{snapshot_id}", include_in_schema=False)
 def item(snapshot_id: str, request: Request, principal: Reader):
     ops = service(request)
     with ops.engine.begin() as connection:

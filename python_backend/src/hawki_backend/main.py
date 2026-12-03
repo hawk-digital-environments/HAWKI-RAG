@@ -372,8 +372,7 @@ def create_app(
     application.include_router(health_router, prefix="/v1")
     application.include_router(callback_router)
     application.include_router(query_router, prefix="/v1")
-    # Service-authenticated operations stay outside the public query schema.
-    application.include_router(ops_router, prefix="/v1", include_in_schema=False)
+    application.include_router(ops_router, prefix="/v1")
     if resolved_dataset_service is not None:
         application.include_router(dataset_router, prefix="/v1")
     application.include_router(text_ingestion_router, prefix="/v1")

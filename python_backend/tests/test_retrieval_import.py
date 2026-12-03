@@ -74,13 +74,22 @@ def test_retrieval_import_registers_no_fastapi_routes() -> None:
     )
 
 
-def test_openapi_exposes_application_routes_without_ui_operations() -> None:
-    """Document application APIs while preserving UI operations outside the schema."""
+def test_openapi_exposes_application_and_graph_ops_routes() -> None:
+    """Document application routes and the supported Graph Ops contract."""
     from hawki_backend.main import app
 
     openapi = app.openapi()
     paths = set(openapi["paths"].keys())
-    assert not any(path.startswith("/v1/ops/") for path in paths)
+    graph_ops = {
+        "/v1/ops/graph/overview": "get",
+        "/v1/ops/graph/search": "get",
+        "/v1/ops/graph/node": "get",
+        "/v1/ops/graph/expand": "post",
+        "/v1/ops/graph/semantic-search": "get",
+        "/v1/ops/graph/clear": "post",
+        "/v1/ops/stats": "get",
+        "/v1/ops/config": "get",
+    }
 
     assert paths == {
         "/v1/health",
@@ -95,7 +104,17 @@ def test_openapi_exposes_application_routes_without_ui_operations() -> None:
         "/v1/pipeline/sources/{source_id}",
         "/v1/pipeline/sources/{source_id}/recrawl",
         "/v1/pipeline/recovery/{path}",
+        *graph_ops,
     }, f"Unexpected paths: {paths}"
+    bearer = openapi["components"]["securitySchemes"]["BearerAuth"]
+    assert (bearer["type"], bearer["scheme"], bearer["bearerFormat"]) == (
+        "http",
+        "bearer",
+        "JWT",
+    )
+    for path, method in graph_ops.items():
+        assert set(openapi["paths"][path]) == {method}
+        assert openapi["paths"][path][method]["security"] == [{"BearerAuth": []}]
     assert set(openapi["paths"]["/v1/health"]) == {"get"}
     assert set(openapi["paths"]["/v1/query"]) == {"post"}
     assert set(openapi["paths"]["/v1/text-ingestions/{source_id}"]) == {"delete"}
