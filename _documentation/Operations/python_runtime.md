@@ -26,13 +26,110 @@ deployment variables, and service overrides. Preserve the values, including
 the JWT audience. Regenerate the local development backend settings with
 `scripts/setup/provision_local_api.py` and use images from the matching release.
 
-The deployment requires a service issuer and its public JWKS key ID, model and
-store configuration, signed callback credentials, and the shared artifact
-permissions. Preserve the Compose project name and existing volumes on upgrades.
+The deployment requires a service issuer, model and store configuration,
+signed callback credentials, and shared artifact permissions. Source
+readiness checks for a usable public signing key from the configured JWKS URL.
+The standalone release entry requires an explicit signing key ID. Preserve the Compose project name and existing volumes on upgrades.
 
-## External crawler
+## Deployment entries and rollback
 
-### Production Compose addon {#production-crawler}
+The source entries inherit runtime services from
+`docker/compose/runtime.yml`. The source entry keeps the original worker
+service keys and builds the locked targets. The separate release bundle
+in `_docker_production/` pulls published images. The disposable credential
+provisioner requires a Unix Docker endpoint on the selected host. Managed
+authentication requires the operator's issuer, JWKS endpoint, client registry,
+restricted database login and worker signing credential.
+
+The root `docker-compose.yml` selects standard source builds.
+`docker-compose-gpu-override.yml` supplies the source NVIDIA settings. Make adds
+`docker/compose/local.yml` for disposable identity, credentials and existing
+local queue names. Use `docker/compose/maintenance.yml` only for an explicit
+database operation. The optional `docker/compose/external-crawler.yml`
+disables the scraper worker when URL admission is disabled and its queue has
+drained. An authenticated external crawler handling RAWKI URL jobs still
+requires the scraper worker. When upgrading an existing Make configuration,
+remove the explicit disposable overlay from `COMPOSE_FILE_LIST`. Update any
+explicit maintenance or scraper opt-out paths to the entries above.
+
+In the release bundle, `docker-compose.yml` selects published images.
+`docker-compose.with-ollama.yml` adds the model server and its client settings.
+`docker-compose.scraper.yml` adds the private crawler network and persistent
+profiles, tasks and output. Select either add-on by appending its filename to
+`COMPOSE_FILE` after the release entry.
+
+| Installation | Startup |
+| --- | --- |
+| Disposable, bundled models | `make up` |
+| Disposable, external models | `make up WITH_OLLAMA=0` |
+| Existing managed source installation | `make up WITH_OLLAMA=0` |
+| CPU source with external models | `make up WITH_OLLAMA=0 USE_OLLAMA_GPU=0` |
+| NVIDIA source with external models | `make up WITH_OLLAMA=0 USE_OLLAMA_GPU=1` |
+| Managed release from its existing project directory | `./deploy.sh` |
+| Managed release with bundled Ollama | `COMPOSE_FILE=docker-compose.yml:docker-compose.with-ollama.yml ./deploy.sh` |
+| NVIDIA release with bundled Ollama | `COMPOSE_FILE=docker-compose.yml:docker-compose.with-ollama.yml:docker-compose.with-ollama-and-gpu.yml ./deploy.sh` |
+
+With the default `USE_OLLAMA_GPU=auto`, Make adds the GPU override when
+`nvidia-smi` is available on Linux. Use `USE_OLLAMA_GPU=0` to force CPU or
+`USE_OLLAMA_GPU=1` to select NVIDIA. Use `WITH_OLLAMA=0` independently to
+skip the bundled model server. For direct Compose commands, put the GPU file
+after the root file. For example, render a managed NVIDIA configuration with
+external model endpoints from the repository root. Add `--profile ollama`
+for bundled Ollama with direct Compose commands.
+
+```sh
+docker compose --env-file .env -f docker-compose.yml \
+  -f docker-compose-gpu-override.yml config --quiet
+```
+
+Use the Make launcher for storage verification and disposable credential
+provisioning. The CUDA image tags for the indexer and standalone reranker use
+`gpu-local`. FastAPI uses the SDK-only image unless a local reranker extra is
+selected. Set `RAG_BACKEND_RERANKER_EXTRA=local-reranker-gpu` with the GPU
+override to build FastAPI with CUDA and grant it device access. The existing
+`local-reranker-cpu` extra can run alongside GPU workers. Set
+`COMPOSE_PROFILES=local-reranker` to enable the standalone reranker.
+`BUILD_STACK=0` requires the matching images to be present in the local
+cache. The standalone release uses its GPU add-on and a compatible
+published backend image. Starting a bundled model
+server or HTTP reranker leaves the configured query routes in effect.
+
+### Source storage and startup
+
+Run the stack from the repository root. The source Compose project is named
+`rawki`. Use the same project and credentials on restarts.
+
+If a separate image build makes a running application container display a
+SHA-256 image ID, run `make up BUILD_STACK=0`. The launcher refreshes the
+affected application containers from their named local images.
+
+```sh
+make up
+make health
+make logs
+make down
+```
+
+Use `make up WITH_OLLAMA=0` with external models. Docker Compose creates the
+standard volumes when initializing a disposable installation and reuses them
+on restarts. PostgreSQL uses `rawki_hawki_postgres_data`. Shared artifacts use
+`rawki_shared_storage`, and the optional HTTP reranker uses
+`hawki_rag_hf_models`. Stopping the stack with `make down` keeps the volumes.
+
+The local startup command reuses saved credentials and runs the same
+idempotent Alembic bootstrap each time. It initializes an empty database
+paired with empty shared storage. On an existing installation, it checks
+the restricted login and schema before starting the workers. Apply
+upgrades using the explicit migration command and the migration role.
+
+If an existing installation reports missing data volumes, inspect the
+active Docker context and the Compose project labels. An older stack may
+use different physical volume names for the same services. Restore the
+matching database and shared storage from backup if a store is missing.
+Historical archive evidence must stay paired with the database records
+that it describes.
+
+## Production Compose addon {#production-crawler}
 
 Production can run the published HAWKI-RAG scraper image with the optional
 `docker-compose.scraper.yml` addon. The Temporal scraper worker reaches it at
@@ -51,18 +148,33 @@ make up
 make health
 ```
 
-Without a root `.env`, the Makefile uses `.env.example`. Its PostgreSQL and
+Use the root `.env` for operator settings, or pass `ENV_FILE=/path/to/settings.env`.
+Without a root `.env`, the Makefile uses `.env.example`. Disposable PostgreSQL and
 Neo4j passwords default to `change_me` for disposable development. To customize
 an installation, start with a copy of the template and set the desired
 values before initialization. Preserve the existing database name and
 credentials when reusing an initialized volume.
 
-`make up` provisions a local HTTPS issuer, service client secrets, a random
+If any issuer, JWKS endpoint or client registry is configured, even as an empty assignment, `make up` selects managed
+authentication and requires the complete configuration. Existing managed
+installations keep their credentials and queue settings. The disposable overlay
+is selected only when those identity settings are absent.
+
+For disposable installations, `make up` provisions a local HTTPS issuer, service client secrets, a random
 worker callback secret, and the restricted PostgreSQL runtime credential.
-The credential material lives in the ignored `.secrets/local-api/` directory.
-Keep that directory with the database. The next startup reuses its
-credentials. A callback secret set in the project environment takes
-precedence over the generated default.
+The credential material lives in the owner-only `~/.local/share/rawki/`
+directory on the Docker host. Startup creates it for a first installation
+and reuses it on subsequent starts and container recreations. Compose mounts
+only the issuer files it uses and supplies the backend with the CA bundle.
+A callback secret set in the project environment takes precedence over the
+generated default. Back up the credential directory with the matching database
+and shared-volume backups, and keep recovery archives outside the checkout.
+Restore the matching credentials if they are missing from an existing installation.
+
+Compose passes model routes and embedding defaults directly from the project
+environment. The local backend uses the configured Ollama models when its
+query registry or Ollama embedding default is omitted. Startup leaves `.env`
+untouched.
 
 PostgreSQL and Temporal use the configured local database administrator.
 The local bootstrap uses that account to run Alembic and grant
@@ -74,16 +186,16 @@ and must specify the restricted role on the configured local database.
 
 ### Existing databases
 
-Startup checks the runtime role and schema. It automatically initializes an
-empty database. For an existing schema or a database containing historical
+Startup checks the runtime role and schema. Only verified first-time
+disposable startup initializes an empty database. For an existing schema or a database containing historical
 public objects, restore the current runtime credentials if they were lost.
 Use the explicit bootstrap below when applying a local schema upgrade or
 repairing runtime grants. The bootstrap preserves existing passwords.
 Use the same Compose files and project environment as your local stack.
 
 ```sh
-docker compose -f docker-compose.yml -f docker-compose.local.yml \
-  -f docker-compose.maintenance.yml run --rm --no-deps -T --entrypoint python \
+docker compose -f docker-compose.yml -f docker/compose/local.yml \
+  -f docker/compose/maintenance.yml run --rm --no-deps -T --entrypoint python \
   -e RAWKI_LOCAL_DATABASE_BOOTSTRAP=true \
   -v "$PWD:/workspace:ro" \
   rag_backend /workspace/scripts/setup/bootstrap_local_database.py
@@ -138,7 +250,7 @@ itself is missing, check which database the existing volume contains. Changing
 
 If readiness reports `"callback_secret": "FAIL"`, run `make up BUILD_STACK=0`
 to provision the default and recreate affected services. The generated default
-lives in `.secrets/local-api/worker-callback.env`. Keep it on restart. When
+lives in `~/.local/share/rawki/worker-callback.env`. Keep it on restart. When
 setting an explicit value, recreate the backend and workers together so they
 use the same signing key.
 
@@ -152,11 +264,9 @@ See the [reranking settings](5_environment_db_queue.md#reranking).
 To use the standalone Cohere-compatible endpoint at
 `http://rag_reranker/v1/rerank`, set `RAG_BACKEND_QUERY_RERANKER=external` and
 `RERANKER_PROVIDER=cohere`, then enable the
-`local-reranker` profile. The container uses an external model cache. Create it
-once in the Docker context used for local development.
+`local-reranker` profile. Docker Compose creates the `hawki_rag_hf_models` cache volume on demand.
 
 ```sh
-docker volume create rawki_local_reranker_cache
 make up COMPOSE_PROFILES=local-reranker
 ```
 
@@ -173,11 +283,25 @@ The local stack serves REST and
 private Docker network. Clients on that network use `http://rag_backend/v1` for
 REST and `http://rag_backend/mcp` for MCP.
 
-The graph smoke tool and ingestion benchmarks accept an explicit
-`RAWKI_API_BASE_URL` ending in `/v1` and a short-lived service JWT via
-`RAWKI_API_TOKEN_FILE`. Run them from a trusted client that can reach the
-backend. Use a service with the required query, ingestion and management scopes.
-These tools create disposable datasets.
+From the local Docker host, the graph smoke tool connects to
+`http://127.0.0.1:18080/v1`. Its client requests a management JWT over the
+loopback-only issuer port `18443`, verifying the issuer certificate against its
+provisioned CA and loopback address. The local issuer sets the JWT expiration to
+`9999-12-31T23:59:59Z` (`253402300799`). Each process obtains the token when
+first needed and reuses it in memory. Container recreation reuses the
+provisioned client credentials and signing key. The test creates a disposable
+dataset and uses the configured model and reranking providers.
+
+```sh
+make up
+make health
+python_backend/.venv/bin/python scripts/testing/smoke_local_graph.py
+```
+
+For managed deployments, supply a reachable private `RAWKI_API_BASE_URL`
+ending in `/v1` and a service JWT via `RAWKI_API_TOKEN_FILE`. The managed token
+lifetime limit still applies. Use a service with query, ingestion, and dataset
+management scopes for smoke tests and benchmarks.
 
 ## Production
 
@@ -190,7 +314,7 @@ Use images from the same release. Provision the database roles and
 credentials and apply the migration through the approved schema rollout
 procedure before startup.
 
-The Ollama and GPU addon grants FastAPI access to an NVIDIA device. To run
+The release GPU add-on grants FastAPI access to an NVIDIA device. To run
 `RERANKER_PROVIDER=local` on that device, set `RAG_BACKEND_IMAGE` to the
 published backend image built with `RAG_BACKEND_RERANKER_EXTRA=local-reranker-gpu`.
 The addon uses the image selected by the operator.
@@ -217,10 +341,9 @@ make up WITH_OLLAMA=0
 make health WITH_OLLAMA=0
 ```
 
-`make up` keeps local Ollama enabled by default. With `WITH_OLLAMA=0`, it applies
-`docker-compose.external-models.yml` after the other overlays and omits local
-Ollama startup and model pulls. The external model overlay can also be used
-directly with Compose. For remote Ollama, set `OLLAMA_API_URL` to its `/api`
+`make up` starts Ollama by default. `make up WITH_OLLAMA=0` omits
+the service and model pulls. For direct Compose commands, enable the `ollama` profile only when using the
+bundled server. For remote Ollama, set `OLLAMA_API_URL` to its `/api`
 endpoint. SDK reranking uses its own
 [reranking settings](5_environment_db_queue.md#reranking).
 
@@ -252,9 +375,18 @@ reservations.
 
 ## Readiness and reconciliation
 
-Run `python -m hawki_backend.readiness --live` in the backend. Use
-`python_backend/scripts/check_readiness.py --live` for read-only cross-service
-configuration checks. Existing signed historical deletion starts and receipts
+`make health` reports the latest Compose health status. Container health and
+`python -m hawki_backend.readiness --live` check dependencies and reranker
+configuration without calling external reranking inference. The authenticated
+`/v1/readiness` endpoint also runs a synthetic reranking request when an external
+reranker is configured. For read-only cross-service checks, run the deployment
+script from the repository root.
+
+```sh
+python_backend/.venv/bin/python scripts/deployment/check_readiness.py --live
+```
+
+Existing signed historical deletion starts and receipts
 always refuse dispatch or acknowledgement. Managed, text and URL cleanup still
 verify durable ownership, writer quiescence and exact sink scope.
 

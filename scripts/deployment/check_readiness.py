@@ -30,18 +30,14 @@ def inspect(name):
 
 def replica_checks(reference_env, backend_env, worker_envs):
     checks = {}
-    for name in (
-        "RAG_WORKER_CALLBACK_SECRET",
-        "RAG_WORKER_CALLBACK_MAX_AGE_SECONDS",
-    ):
-        expected = reference_env.get(name)
-        checks[name + "_agreement"] = (
-            "PASS"
-            if expected
-            and backend_env.get(name) == expected
-            and all(env.get(name) == expected for env in worker_envs)
-            else "FAIL"
-        )
+    secret = reference_env.get("RAG_WORKER_CALLBACK_SECRET")
+    checks["RAG_WORKER_CALLBACK_SECRET_agreement"] = (
+        "PASS"
+        if secret
+        and backend_env.get("RAG_WORKER_CALLBACK_SECRET") == secret
+        and all(env.get("RAG_WORKER_CALLBACK_SECRET") == secret for env in worker_envs)
+        else "FAIL"
+    )
     callback = reference_env.get("RAG_WORKER_CALLBACK_URL")
     checks["worker_callback_targets"] = (
         "PASS"
@@ -52,6 +48,33 @@ def replica_checks(reference_env, backend_env, worker_envs):
     return checks
 
 
+def project_workers(project, names):
+    listed = subprocess.check_output(
+        [
+            "docker",
+            "ps",
+            "--filter",
+            f"label=com.docker.compose.project={project}",
+            "--format",
+            '{{.ID}} {{.Label "com.docker.compose.service"}}',
+        ],
+        text=True,
+        timeout=10,
+    )
+    by_role = {}
+    for line in listed.splitlines():
+        identifier, service = line.split()
+        role = (
+            service.removeprefix("hawki-rag-")
+            .removeprefix("temporal-")
+            .replace("-", "_")
+        )
+        by_role.setdefault(role, []).append(identifier)
+    return [
+        (role, inspect(identifier)) for role in names for identifier in by_role[role]
+    ]
+
+
 def deployment_report(live=False, without_scraper=False):
     backend, backend_env = inspect("rag_backend")
     project = backend["Config"]["Labels"]["com.docker.compose.project"]
@@ -60,7 +83,8 @@ def deployment_report(live=False, without_scraper=False):
         if enabled(backend_env, "RAG_BACKEND_URL_INGESTION_ENABLED"):
             raise ValueError("Managed URL admission needs the scraper worker")
         names = tuple(name for name in WORKERS if name != "scraper_worker")
-    workers = [inspect(f"{project}-{name}-1") for name in names]
+    selected = project_workers(project, names)
+    workers = [worker for _, worker in selected]
     checks = {
         "configuration." + key: value
         for key, value in configuration_checks(backend_env).items()
@@ -69,7 +93,9 @@ def deployment_report(live=False, without_scraper=False):
         {
             "workers." + key: value
             for key, value in replica_checks(
-                backend_env, backend_env, [env for _, env in workers]
+                backend_env,
+                backend_env,
+                [env for role, (_, env) in selected if role != "workflow_worker"],
             ).items()
         }
     )

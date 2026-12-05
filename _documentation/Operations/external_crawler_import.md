@@ -14,23 +14,22 @@ Export the following variables in the shell that runs the script.
 | --- | --- |
 | `EXTERNAL_SCRAPER_URL` | Crawler base URL serving both the control API and JSON catalog. `CUSTOM_CRAWLER_URL` is the fallback. |
 | `EXTERNAL_SCRAPER_TOKEN` | Optional bearer for a trusted crawler gateway. The verified local crawler accepts anonymous requests. |
-| `RAWKI_API_BASE_URL` | Reachable private HTTP(S) URL ending in `/v1`. Clients on the backend network can use `http://rag_backend/v1`. |
-| `RAWKI_API_TOKEN_FILE` | Private file containing a service JWT with `rag:ingest`, `rag:query` and existing grants for the destination dataset. |
+| `RAWKI_API_BASE_URL` | Defaults to the local host endpoint `http://127.0.0.1:18080/v1`. For a managed deployment, use its reachable private HTTP(S) URL ending in `/v1`. |
+| `RAWKI_API_TOKEN_FILE` | For managed deployments, a private JWT file for a service with `rag:ingest`, `rag:query` and existing grants for the destination dataset. |
 | `RAG_BACKEND_AUTH_TENANT_CLAIM` | Match the verifier if its tenant claim differs from `tenant_id`. |
 | `RAG_TEMPORAL_SHARED_ROOT` | For jobs started outside this CLI, a read-only mount of the crawler's actual shared volume including its historical reservation archive. |
 
 The local crawler publishes port 8041. A client on the host can use
-`export EXTERNAL_SCRAPER_URL=http://127.0.0.1:8041`. The default RAWKI API
-is reachable from its Docker network. Run the client where both configured
-endpoints resolve. The client sends each service its own credentials and
-rejects HTTP redirects. [Local API access](python_runtime.md#client-access)
+`export EXTERNAL_SCRAPER_URL=http://127.0.0.1:8041`. The client sends each service
+its own credentials and rejects HTTP redirects. Local imports automatically
+request a JWT for the provisioned management client with only ingest and query
+scopes, then reuse it in memory for the rest of the run. Existing grants for
+that client are required.
+[Local API access](python_runtime.md#client-access)
 
-Use the deployment's service credential tooling to renew the JWT file
-atomically under the same tenant and client. The CLI rereads it for every
-RAWKI request. In local development, the provisioned issuer accepts a TLS
-`POST /token` with HTTP Basic client authentication, `grant_type=client_credentials`
-and `scope=rag:ingest rag:query`. Local tokens expire after five minutes.
-Keep this file outside Git with mode 0600. [Local issuer setup](python_runtime.md#local-development)
+For managed deployments, use the deployment's credential tooling to replace
+the JWT file atomically under the same tenant and client. The CLI rereads it
+for every RAWKI request. Keep the file outside Git with mode 0600.
 
 Preflight checks the existing ingest grant through a tokenless
 `ingest-grants/self` replay and confirms query visibility for document lookup.
@@ -183,17 +182,21 @@ PYTHON
 The base and production deployments retain the scraper worker. New managed
 uploads start at conversion. A local development stack using this importer
 can omit the scraper when managed URL admission is disabled and no scheduled,
-in-flight or replayed work needs the scraper queue. Use the extra overlay.
+in-flight or replayed work needs the scraper queue. Before selecting the overlay, disable URL admission and drain scheduled,
+queued, in-flight and recoverable work on the existing worker. Compose leaves
+an already-running worker alone when its profile is inactive. Stop it explicitly
+only after the queue is drained.
 
 ```sh
-export COMPOSE_FILE_LIST=docker-compose.yml:docker-compose.local.yml:docker-compose.external-crawler.yml
+export COMPOSE_FILE_LIST=docker-compose.yml:docker/compose/external-crawler.yml
 make up
 make health
-python_backend/.venv/bin/python python_backend/scripts/check_readiness.py --live --without-scraper
+python_backend/.venv/bin/python scripts/deployment/check_readiness.py --live --without-scraper
 ```
 
-The overlay puts the worker in the `managed-crawler` Compose profile. Include
-that profile to poll the scraper queue again. The importer's private journal
+The overlay puts the worker in the `managed-crawler` Compose profile. Run
+`make up COMPOSE_PROFILES=managed-crawler` with that file list to restore the
+poller. The launcher refuses to omit the worker while URL admission is enabled. The importer's private journal
 and document receipts concern only its own submissions. Managed URL admission,
 schedules, cancellation, writer fences and historical reservations continue to
 use the existing worker and `permanent-job-v2` contract. The generic external

@@ -5,6 +5,9 @@ on:
     paths:
       - "python_rag/**"
       - "docker/python_rag/**"
+      - "docker/compose/**"
+      - "scripts/deployment/**"
+      - "_docker_production/**"
       - "docker-compose*.yml"
       - ".dockerignore"
       - "Makefile"
@@ -16,6 +19,9 @@ on:
     paths:
       - "python_rag/**"
       - "docker/python_rag/**"
+      - "docker/compose/**"
+      - "scripts/deployment/**"
+      - "_docker_production/**"
       - "docker-compose*.yml"
       - ".dockerignore"
       - "Makefile"
@@ -137,4 +143,6 @@ jobs:
       - name: Validate Compose model
         run: |
           docker compose --env-file .env.example config --quiet
-          docker compose --env-file .env.example -f docker-compose.yml -f docker-compose.external-models.yml config --quiet
+          docker compose --env-file .env.example -f docker-compose.yml -f docker/compose/external-crawler.yml config --quiet
+          docker compose --env-file .env.example -f docker-compose.yml -f docker-compose-gpu-override.yml --profile ollama --profile local-reranker config --quiet
+          RAG_BACKEND_RERANKER_EXTRA=local-reranker-gpu docker compose --env-file .env.example -f docker-compose.yml -f docker-compose-gpu-override.yml --profile local-reranker config --quiet

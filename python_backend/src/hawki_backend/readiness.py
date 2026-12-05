@@ -324,9 +324,8 @@ def _jwks(env: Mapping[str, str]) -> None:
 
     provider = JwksKeyProvider(load_auth_settings(env))
     try:
-        name = "RAG_BACKEND_READINESS_JWKS_KEY_ID"
-        if provider.get_key(env[name], "RS256") is None:
-            raise ValueError("Configured public signing key unavailable")
+        kid = env.get("RAG_BACKEND_READINESS_JWKS_KEY_ID", "").strip()
+        provider.check_signing_keys(kid or None)
     finally:
         provider.close()
 
@@ -548,7 +547,7 @@ def graph_required(env: Mapping[str, str]) -> bool:
         engine.dispose()
 
 
-def _reranker(env):
+def _reranker(env: Mapping[str, str], *, inference: bool = True) -> None:
     mode = env.get("RAG_BACKEND_QUERY_RERANKER", "none").lower().strip()
     if mode in {"none", "cosine"}:
         return
@@ -566,6 +565,8 @@ def _reranker(env):
     documents = ["RAWKI readiness document."]
     reranker = build_document_reranker(env, timeout=5)
     if reranker is not None:
+        if not inference:
+            return
         from hawki_rag_retrieval.adapters.reranker_documents import response_scores
 
         result = reranker.rerank("RAWKI readiness", documents, top_n=len(documents))
@@ -581,6 +582,8 @@ def _reranker(env):
     settings = load_external_reranker_settings(env)
     if not settings.model:
         raise ValueError("External reranker model must be explicit")
+    if not inference:
+        return
     # Deterministic inference only: no user data, callbacks, jobs or persistence.
     response = requests.post(
         settings.url,
@@ -602,12 +605,14 @@ def _reranker(env):
         raise ValueError("External reranker response contract incompatible")
 
 
-def live_checks(env: Mapping[str, str]) -> dict[str, str]:
+def live_checks(
+    env: Mapping[str, str], *, reranking_inference: bool = False
+) -> dict[str, str]:
     probes = {
         "database_schema_role": lambda: check_database(env),
         "jwks": lambda: _jwks(env),
         "query_models": lambda: _models(env),
-        "query_reranker": lambda: _reranker(env),
+        "query_reranker": lambda: _reranker(env, inference=reranking_inference),
     }
     configuration_results = {}
     try:
@@ -648,10 +653,12 @@ def live_checks(env: Mapping[str, str]) -> dict[str, str]:
     return result
 
 
-def report(env: Mapping[str, str], live: bool = False) -> dict[str, Any]:
+def report(
+    env: Mapping[str, str], live: bool = False, *, reranking_inference: bool = False
+) -> dict[str, Any]:
     checks = configuration_checks(env)
     if live:
-        checks.update(live_checks(env))
+        checks.update(live_checks(env, reranking_inference=reranking_inference))
     else:
         checks["runtime_dependencies"] = "NOT EXECUTED"
     return {

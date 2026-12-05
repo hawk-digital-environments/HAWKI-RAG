@@ -138,7 +138,7 @@ def test_readiness_masks_secrets_and_does_not_replace_liveness(monkeypatch):
 
 
 def test_worker_callback_secret_and_url_must_agree():
-    path = Path(__file__).resolve().parents[1] / "scripts/check_readiness.py"
+    path = Path(__file__).resolve().parents[2] / "scripts/deployment/check_readiness.py"
     spec = importlib.util.spec_from_file_location("rawki_readiness_check", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -249,7 +249,7 @@ def test_disabled_features_have_no_tables_or_network_requirements(monkeypatch):
         "_models",
         "_reranker",
     ):
-        monkeypatch.setattr(readiness, name, lambda *_, n=name: probes.append(n))
+        monkeypatch.setattr(readiness, name, lambda *_, n=name, **kw: probes.append(n))
     for name in ("_control", "_crawler", "_storage"):
         monkeypatch.setattr(
             readiness, name, lambda _: pytest.fail("Disabled dependency called")
@@ -330,7 +330,7 @@ def test_qdrant_conflicting_runtime_destinations_refuse_before_probe(monkeypatch
 def test_component_results_preserve_application_failure(monkeypatch, value):
     from types import SimpleNamespace
 
-    path = Path(__file__).resolve().parents[1] / "scripts/check_readiness.py"
+    path = Path(__file__).resolve().parents[2] / "scripts/deployment/check_readiness.py"
     spec = importlib.util.spec_from_file_location("cutover_aggregation", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -341,6 +341,11 @@ def test_component_results_preserve_application_failure(monkeypatch, value):
         "Config": {"Labels": {"com.docker.compose.project": "test"}},
     }
     monkeypatch.setattr(module, "inspect", lambda _: (container, env))
+    monkeypatch.setattr(
+        module,
+        "project_workers",
+        lambda _, names: [(name, (container, env)) for name in names],
+    )
     monkeypatch.setattr(module, "configuration_checks", lambda *_: {"auth": value})
     families = dict.fromkeys(
         [
@@ -470,7 +475,7 @@ def test_current_template_requires_services_without_migration_selectors():
     assert template["RAG_BACKEND_DATASET_CLEANUP_ENABLED"] == "false"
     assert not any(name.startswith("RAG_QUERY_BFF_") for name in template)
     assert not any(name.endswith("_BACKEND") for name in template)
-    compose = (root / "docker-compose.yml").read_text()
+    compose = (root / "docker/compose/runtime.yml").read_text()
     assert "hawki_backend.readiness" in compose
     image = (root / "python_backend/Dockerfile").read_text()
     assert "COPY python_backend/alembic" not in image

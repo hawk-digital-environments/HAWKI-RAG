@@ -48,7 +48,7 @@ can satisfy the reranker probe.
 
 For a local FastAPI image, set `RAG_BACKEND_RERANKER_EXTRA=local-reranker-cpu`
 and rebuild `rag_backend`. For a supported Linux NVIDIA host, select
-`local-reranker-gpu` and include `docker-compose-gpu-override.yml` so the backend
+`local-reranker-gpu` and select `USE_OLLAMA_GPU=1` so the backend
 gets a device reservation. The CPU and GPU extras resolve separate Torch wheels.
 The default backend image requires neither extra. FastAPI loads the configured
 local model and checks synthetic inference at startup. The readiness command

@@ -25,9 +25,7 @@ ENV_FILE ?= $(if $(wildcard .env),.env,.env.example)
 BUILD_STACK ?= 1
 HOST_OS := $(shell uname -s)
 BASE_COMPOSE_FILE ?= docker-compose.yml
-GPU_OVERRIDE_COMPOSE ?= docker-compose-gpu-override.yml
-EXTERNAL_MODELS_COMPOSE ?= docker-compose.external-models.yml
-LOCAL_OVERRIDE_COMPOSE ?= docker-compose.local.yml
+LOCAL_COMPOSE := docker/compose/local.yml
 COMPOSE_FILE_SEP ?= :
 PYTHON_UV_CACHE ?= /tmp/rawki-uv-cache
 PYTHON_RERANKER_ENV ?= .venv-reranker
@@ -39,7 +37,7 @@ PYTHON_DATA_PLANE_PACKAGES := \
 	--package hawki-rag-retrieval \
 	--package hawki-workflow-control
 
-# Ollama acceleration policy: auto (default), 1 (force GPU), or 0 (force CPU).
+# NVIDIA acceleration policy: auto (default), 1 (force GPU), or 0 (force CPU).
 USE_OLLAMA_GPU ?= auto
 # Use external model endpoints without starting the local Ollama service.
 WITH_OLLAMA ?= 1
@@ -47,14 +45,13 @@ CORE_PROFILES_BASE ?=
 
 ifeq ($(USE_OLLAMA_GPU),auto)
 	ifeq ($(HOST_OS),Linux)
-		USE_OLLAMA_GPU := $(shell if command -v nvidia-smi >/dev/null 2>&1; then echo 1; else echo 0; fi)
+		override USE_OLLAMA_GPU := $(shell if command -v nvidia-smi >/dev/null 2>&1; then echo 1; else echo 0; fi)
 	else
-		USE_OLLAMA_GPU := 0
+		override USE_OLLAMA_GPU := 0
 	endif
 endif
 
 OLLAMA_SERVICE := ollama
-OLLAMA_CONTAINER ?= hawki_ollama
 FILE_CONVERTER_CONTAINER ?= hawki-toolkit-file-converter-file-converter-1
 
 # Sibling file-converter checkout.
@@ -62,19 +59,13 @@ FILE_CONVERTER_DIR ?= ../hawki-toolkit-file-converter
 FILE_CONVERTER_PROJECT ?= hawki-toolkit-file-converter
 
 # Derived Compose suffixes and profiles.
-CORE_GPU_COMPOSE_SUFFIX :=
-CORE_MODEL_COMPOSE_SUFFIX :=
-CORE_PROFILES := $(CORE_PROFILES_BASE)
 ifeq ($(WITH_OLLAMA),1)
 	CORE_OLLAMA_SERVICE := $(OLLAMA_SERVICE)
-else ifeq ($(WITH_OLLAMA),0)
-	CORE_MODEL_COMPOSE_SUFFIX := $(COMPOSE_FILE_SEP)$(EXTERNAL_MODELS_COMPOSE)
-else
+else ifneq ($(WITH_OLLAMA),0)
 $(error WITH_OLLAMA must be 0 or 1)
 endif
 
 ifeq ($(USE_OLLAMA_GPU),1)
-	CORE_GPU_COMPOSE_SUFFIX := $(COMPOSE_FILE_SEP)$(GPU_OVERRIDE_COMPOSE)
 	PYTHON_TORCH_EXTRA := gpu
 	GPU_MESSAGE := GPU acceleration enabled for the selected services.
 else
@@ -82,22 +73,38 @@ else
 	GPU_MESSAGE := CPU mode; NVIDIA Python packages are excluded.
 endif
 
-COMPOSE_FILE_LIST ?= $(BASE_COMPOSE_FILE)$(CORE_GPU_COMPOSE_SUFFIX)$(COMPOSE_FILE_SEP)$(LOCAL_OVERRIDE_COMPOSE)$(CORE_MODEL_COMPOSE_SUFFIX)
-COMPOSE_PROFILES ?= $(CORE_PROFILES)
+COMPOSE_FILE_LIST ?= $(BASE_COMPOSE_FILE)
+empty :=
+space := $(empty) $(empty)
+comma := ,
+STACK_COMPOSE_FILES = $(COMPOSE_FILE_LIST)
+ifeq ($(USE_OLLAMA_GPU),1)
+STACK_COMPOSE_FILES = $(COMPOSE_FILE_LIST)$(if $(filter docker-compose-gpu-override.yml,$(subst $(COMPOSE_FILE_SEP),$(space),$(COMPOSE_FILE_LIST))),,$(COMPOSE_FILE_SEP)docker-compose-gpu-override.yml)
+endif
+COMPOSE_PROFILES ?= $(CORE_PROFILES_BASE)
 
 # Host compatibility. Clearing an inherited amd64 platform avoids incorrect
 # image selection on Apple Silicon.
 COMPOSE_ENV_PREFIX :=
 ifeq ($(HOST_OS),Darwin)
-	COMPOSE_ENV_PREFIX := DOCKER_DEFAULT_PLATFORM=
+	COMPOSE_ENV_PREFIX += DOCKER_DEFAULT_PLATFORM=
 endif
 
 # Canonical wrapper used by every Compose-backed command.
-COMPOSE_CMD = $(COMPOSE_ENV_PREFIX) \
+COMPOSE_SETTINGS = $(COMPOSE_ENV_PREFIX) \
 	COMPOSE_PARALLEL_LIMIT=$(COMPOSE_PARALLEL_LIMIT) \
-	COMPOSE_FILE=$(COMPOSE_FILE_LIST)$(1) \
-	$(if $(strip $(COMPOSE_PROFILES)),COMPOSE_PROFILES=$(COMPOSE_PROFILES)) \
-	$(COMPOSE_BIN) --env-file $(ENV_FILE)
+	COMPOSE_FILE="$(STACK_COMPOSE_FILES)$(if $(filter disposable,$(AUTHENTICATION)),$(COMPOSE_FILE_SEP)$(LOCAL_COMPOSE))$(1)" \
+	$(if $(strip $(COMPOSE_PROFILES)),COMPOSE_PROFILES="$(subst $(space),$(comma),$(strip $(COMPOSE_PROFILES)))")
+COMPOSE_ENTRY = $(COMPOSE_BIN) $(if $(CORE_OLLAMA_SERVICE),--profile ollama) --env-file "$(ENV_FILE)"
+COMPOSE_CMD = $(call COMPOSE_SETTINGS,$(1)) $(COMPOSE_ENTRY)
+AUTH_MODE = $(COMPOSE_CMD) config --format json | python3 scripts/deployment/check_storage.py authentication
+
+# Resolve the local issuer overlay only for a configured disposable deployment.
+SELECT_RUNTIME = mode=$$( $(AUTH_MODE) ) && files="$(STACK_COMPOSE_FILES)" && \
+	if [ "$$mode" = disposable ] && [ -f "$$HOME/.local/share/rawki/backend.env" ]; then \
+		files="$$files$(COMPOSE_FILE_SEP)$(LOCAL_COMPOSE)"; \
+	fi
+RUNTIME_COMPOSE = $(COMPOSE_SETTINGS) COMPOSE_FILE="$$files" $(COMPOSE_ENTRY)
 
 # ==============================================================================
 # Target registry and command discovery
@@ -110,7 +117,7 @@ COMPOSE_CMD = $(COMPOSE_ENV_PREFIX) \
 .PHONY: up
 .PHONY: health
 .PHONY: pull-models logs
-.PHONY: down down-rag restart teardown
+.PHONY: down down-rag restart
 .PHONY: neo4j-fresh
 .PHONY: up-file-converter-tool down-file-converter-tool
 .PHONY: up-tools down-tools
@@ -165,7 +172,7 @@ network: ## Create the external network used by local workers and helper service
 	@docker network inspect hawki-network >/dev/null 2>&1 || docker network create hawki-network
 
 pull: ## Pull third-party runtime images used directly by the core stack.
-	@$(COMPOSE_CMD) pull postgres temporal neo4j $(CORE_OLLAMA_SERVICE)
+	@$(COMPOSE_CMD) pull postgres temporal qdrant neo4j $(CORE_OLLAMA_SERVICE)
 
 build-backend: ## Build the FastAPI backend image.
 	@$(COMPOSE_CMD) build rag_backend
@@ -185,36 +192,50 @@ migrate: ## Explicit Python schema migration using an operator-provided migratio
 
 ##@ Stack startup
 
-up: network ## Start the local development stack.
-	@echo "$(GPU_MESSAGE) Python local development using $(ENV_FILE)."
-	@ENV_FILE="$(ENV_FILE)" uv run --frozen --project python_backend python scripts/setup/provision_local_api.py
+up: ## Build and start RAWKI. USE_OLLAMA_GPU=auto|0|1 selects automatic, CPU, or NVIDIA mode.
+	@mode=$$( $(AUTH_MODE) ) && $(MAKE) --no-print-directory _start AUTHENTICATION="$$mode"
+
+.PHONY: _start
+_start:
+ifeq ($(AUTHENTICATION),disposable)
+	@uv run --frozen --project python_backend python scripts/setup/provision_local_api.py --check-host
+endif
+	@$(COMPOSE_SETTINGS) bash scripts/deployment/check_storage.sh "$(AUTHENTICATION)" $(COMPOSE_ENTRY)
+	@$(MAKE) --no-print-directory network
+	@echo "$(GPU_MESSAGE) RAWKI using $(ENV_FILE)."
+ifeq ($(AUTHENTICATION),disposable)
+	@$(COMPOSE_SETTINGS) BASE_COMPOSE_FILE="$(BASE_COMPOSE_FILE)" ENV_FILE="$(ENV_FILE)" uv run --frozen --project python_backend python scripts/setup/provision_local_api.py
+endif
+	@$(COMPOSE_CMD) config --format json | python3 scripts/deployment/check_storage.py $(if $(filter 1,$(BUILD_STACK)),build,reuse)
 	@if [ "$(BUILD_STACK)" = "1" ]; then \
-		echo "Building stack images (COMPOSE_FILE=$(COMPOSE_FILE_LIST), profiles: $(if $(strip $(COMPOSE_PROFILES)),$(COMPOSE_PROFILES),none))..."; \
+		echo "Building RAWKI images..."; \
 		$(COMPOSE_CMD) build; \
-	else \
-		echo "Reusing existing development images (set BUILD_STACK=1 to rebuild them)."; \
 	fi
 	@$(COMPOSE_CMD) up -d --wait postgres
-	@$(call COMPOSE_CMD,$(COMPOSE_FILE_SEP)docker-compose.maintenance.yml) run --rm --no-deps -T --entrypoint python \
+ifeq ($(AUTHENTICATION),disposable)
+	@$(call COMPOSE_CMD,$(COMPOSE_FILE_SEP)docker/compose/maintenance.yml) run --rm --no-deps -T --entrypoint python \
 		-e RAWKI_LOCAL_DATABASE_BOOTSTRAP=true -v "$(CURDIR):/workspace:ro" \
 		rag_backend /workspace/scripts/setup/bootstrap_local_database.py --fresh-only
+endif
+	@$(COMPOSE_SETTINGS) bash scripts/deployment/check_storage.sh verify $(COMPOSE_ENTRY)
 ifeq ($(WITH_OLLAMA),1)
 	@$(COMPOSE_CMD) up -d --wait $(OLLAMA_SERVICE)
-	@echo "Ensuring Ollama models are pulled..."
-	@for model in bge-m3 llama3.1:8b llama3.2:1b qwen2.5vl:7b; do \
-		echo "Pulling $$model..."; \
-		$(COMPOSE_CMD) exec -T $(OLLAMA_SERVICE) ollama pull $$model || exit $$?; \
-	done
+	@$(MAKE) --no-print-directory pull-models
 endif
-	@for container in "$(FILE_CONVERTER_CONTAINER)"; do \
-		if docker container inspect "$$container" >/dev/null 2>&1; then \
-			docker network connect hawki-network "$$container" >/dev/null 2>&1 || true; \
-			echo "$$container is connected to hawki-network."; \
-		else \
-			echo "Optional external service $$container is not running; skipping network connection."; \
-		fi; \
-	done
-	@$(COMPOSE_CMD) up -d --wait
+ifeq ($(AUTHENTICATION),disposable)
+	@if docker container inspect "$(FILE_CONVERTER_CONTAINER)" >/dev/null 2>&1; then \
+		docker network connect hawki-network "$(FILE_CONVERTER_CONTAINER)" >/dev/null 2>&1 || true; \
+	fi
+endif
+	@$(COMPOSE_CMD) up -d --wait $(RECREATE)
+	@# Compose can reuse a container whose old image ID has lost its tag.
+	@running=$$( $(COMPOSE_CMD) ps --status running --format '{{.Service}} {{.Image}}' ) && \
+		stale=$$(printf '%s\n' "$$running" | awk ' \
+			$$1 ~ /^(rag_backend|rawki_local_auth|rag_reranker|workflow_worker|scraper_worker|converter_worker|indexer_worker)$$/ && \
+			$$2 ~ /^(sha256:)?[0-9a-f]+$$/ {print $$1}') && \
+		if [ -n "$$stale" ]; then \
+			$(COMPOSE_CMD) up -d --wait --no-deps --no-build --force-recreate $$stale; \
+		fi
 
 # ==============================================================================
 # Health and service diagnostics
@@ -222,72 +243,21 @@ endif
 
 ##@ Diagnostics
 
-health: ## Check required and optional containers plus service endpoints.
-	@set +e; \
-	failed=0; \
-	check_running() { \
-		name="$$1"; required="$${2:-1}"; \
-		printf "%-38s" "$$name:"; \
-		state=$$(docker inspect -f '{{.State.Running}} {{if .State.Health}}{{.State.Health.Status}}{{else}}no-healthcheck{{end}}' "$$name" 2>&1); \
-		inspect_status=$$?; \
-		if [ "$$inspect_status" != "0" ]; then \
-			if printf "%s" "$$state" | grep -qi "permission denied"; then \
-				if [ "$$required" = "1" ]; then echo "FAIL (docker unavailable: permission denied)"; failed=1; else echo "WARN (docker unavailable: permission denied)"; fi; \
-				return; \
+health: ## Report the health of the selected Compose services.
+	@$(SELECT_RUNTIME) && \
+		services=$$( $(RUNTIME_COMPOSE) config --services ) && \
+		running=$$( $(RUNTIME_COMPOSE) ps --status running --format '{{.Service}} {{.Health}}' ) && \
+		failed=0 && \
+		for service in $$services; do \
+			health_pattern='(healthy)?'; \
+			if [ "$$service" = rag_backend ]; then health_pattern=healthy; fi; \
+			if printf '%s\n' "$$running" | grep -Eq "^$$service $$health_pattern$$"; then \
+				printf '%-22s OK\n' "$$service"; \
+			else \
+				printf '%-22s FAIL (missing or unhealthy)\n' "$$service"; failed=1; \
 			fi; \
-			if [ "$$required" = "1" ]; then echo "FAIL (container missing)"; failed=1; else echo "SKIPPED (container missing)"; fi; \
-			return; \
-		fi; \
-		running=$$(printf "%s" "$$state" | awk '{print $$1}'); \
-		health=$$(printf "%s" "$$state" | awk '{print $$2}'); \
-		if [ "$$running" != "true" ]; then \
-			if [ "$$required" = "1" ]; then echo "FAIL ($$state)"; failed=1; else echo "WARN ($$state)"; fi; \
-		elif [ "$$health" = "healthy" ] || [ "$$health" = "no-healthcheck" ]; then \
-			echo "OK ($$health)"; \
-		else \
-			echo "WARN ($$state)"; \
-		fi; \
-	}; \
-	check_exec() { \
-		label="$$1"; container="$$2"; command="$$3"; required="$${4:-1}"; \
-		printf "%-38s" "$$label:"; \
-		if docker exec "$$container" sh -c "$$command" >/dev/null 2>&1; then \
-			echo "OK"; \
-		elif [ "$$required" = "1" ]; then \
-			echo "FAIL"; failed=1; \
-		else \
-			echo "WARN"; \
-		fi; \
-	}; \
-	echo "Container status"; \
-	check_running hawki_rag_postgres 1; \
-	check_running temporal 1; \
-	check_running rag_backend 1; \
-	check_running hawki_qdrant 1; \
-	check_running neo4j 1; \
-	if [ "$(WITH_OLLAMA)" = "1" ]; then check_running $(OLLAMA_CONTAINER) 1; fi; \
-	check_running rag_reranker 0; \
-	check_running "$$( $(COMPOSE_CMD) ps -q workflow_worker )" 1; \
-	services="$$( $(COMPOSE_CMD) config --services )" || exit 1; \
-	if grep -qx scraper_worker <<< "$$services"; then check_running "$$( $(COMPOSE_CMD) ps -q scraper_worker )" 1; fi; \
-	check_running "$$( $(COMPOSE_CMD) ps -q converter_worker )" 1; \
-	check_running "$$( $(COMPOSE_CMD) ps -q indexer_worker )" 1; \
-	echo ""; \
-	echo "Service checks"; \
-	check_exec "PostgreSQL ping" hawki_rag_postgres 'pg_isready -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"' 1; \
-	check_exec "FastAPI readiness" rag_backend "python -m hawki_backend.readiness --live" 1; \
-	check_exec "Qdrant readyz" hawki_qdrant "curl -fsS http://localhost:6333/readyz" 1; \
-	check_exec "Neo4j browser" neo4j "wget --spider -q http://localhost:7474/browser" 1; \
-	if [ "$(WITH_OLLAMA)" = "1" ]; then check_exec "Ollama models" $(OLLAMA_CONTAINER) "ollama list" 1; fi; \
-	check_exec "Local reranker" rag_reranker "python -c 'import urllib.request; urllib.request.urlopen(\"http://localhost/health\", timeout=5).read()'" 0; \
-	check_exec "FastAPI HTTP" rag_backend "python -c 'import urllib.request; urllib.request.urlopen(\"http://127.0.0.1/v1/health\", timeout=5).read()'" 1; \
-	echo ""; \
-	if [ "$$failed" = "0" ]; then \
-		echo "Health checks completed."; \
-	else \
-		echo "Health checks completed with required failures."; \
-		exit 1; \
-	fi
+		done && \
+		test "$$failed" -eq 0
 
 # ==============================================================================
 # Python tests
@@ -317,13 +287,9 @@ pull-models: ## Pull all local embedding, chat, and vision models into Ollama.
 	@if [ "$(WITH_OLLAMA)" = "0" ]; then \
 		echo "Local Ollama is disabled. Start it with make up WITH_OLLAMA=1."; exit 1; \
 	fi
-	@if ! $(COMPOSE_CMD) ps --status running --services $(OLLAMA_SERVICE) | grep -Fxq $(OLLAMA_SERVICE); then \
-		echo "Local Ollama is not running. Start it with make up WITH_OLLAMA=1."; exit 1; \
-	fi
-	@docker exec -it $(OLLAMA_CONTAINER) ollama pull bge-m3
-	@docker exec -it $(OLLAMA_CONTAINER) ollama pull llama3.1:8b
-	@docker exec -it $(OLLAMA_CONTAINER) ollama pull llama3.2:1b
-	@docker exec -it $(OLLAMA_CONTAINER) ollama pull qwen2.5vl:7b
+	@for model in bge-m3 llama3.1:8b llama3.2:1b qwen2.5vl:7b; do \
+		$(COMPOSE_CMD) exec -T ollama ollama pull "$$model" || exit $$?; \
+	done
 
 # ==============================================================================
 # Runtime logs
@@ -332,7 +298,7 @@ pull-models: ## Pull all local embedding, chat, and vision models into Ollama.
 ##@ Logs
 
 logs: ## Follow logs for the complete core stack.
-	@$(COMPOSE_CMD) logs -f
+	@$(SELECT_RUNTIME) && $(RUNTIME_COMPOSE) logs -f
 
 # ==============================================================================
 # Stack shutdown and restart
@@ -340,42 +306,15 @@ logs: ## Follow logs for the complete core stack.
 
 ##@ Stack lifecycle
 
-KEEP_OLLAMA_MODELS ?= 0
-TEARDOWN_DATA_VOLUMES ?= hawki-rag_hawki_postgres_data hawki-rag_qdrant_data hawki-rag_neo4j_data rawki_shared_storage
-
 down: ## Stop and remove the active HAWKI RAG Compose stack.
-	@$(COMPOSE_CMD) down
+	@$(SELECT_RUNTIME) && \
+		$(RUNTIME_COMPOSE) down
 
 down-rag: down ## Backward-compatible alias for stopping the RAG stack.
 
-restart: network ## Recreate all core services and Temporal workers.
+restart: ## Recreate all core services and Temporal workers.
 	@echo "$(GPU_MESSAGE)"
-	@$(COMPOSE_CMD) up -d --force-recreate
-
-teardown: ## DESTRUCTIVE: stop everything and remove all data volumes.
-	@set -e; \
-	echo "Tearing down the HAWKI RAG stack ($(if $(filter 1 true yes on,$(KEEP_OLLAMA_MODELS)),keeping,removing)) Ollama model cache..."; \
-	$(MAKE) --no-print-directory down-tools >/dev/null 2>&1 \
-		|| echo "External tools are not running or sibling checkouts are missing; continuing."; \
-	if [ "$(KEEP_OLLAMA_MODELS)" = "1" ]; then \
-		$(COMPOSE_CMD) down --remove-orphans; \
-		for volume in $(TEARDOWN_DATA_VOLUMES); do \
-			if docker volume inspect "$$volume" >/dev/null 2>&1; then \
-				if docker volume rm "$$volume" >/dev/null 2>&1; then \
-					echo "Removed volume $$volume"; \
-				else \
-					echo "WARNING: volume $$volume is still in use and was not removed."; \
-				fi; \
-			else \
-				echo "Volume $$volume already absent; skipping."; \
-			fi; \
-		done; \
-		echo "Kept volume hawki-rag_ollama (KEEP_OLLAMA_MODELS=1)."; \
-	else \
-		$(COMPOSE_CMD) down --volumes --remove-orphans; \
-		echo "Removed all project volumes including hawki-rag_ollama."; \
-	fi; \
-	echo "Teardown complete. Use make up to start the local stack."
+	@$(MAKE) --no-print-directory up BUILD_STACK=0 RECREATE=--force-recreate
 
 # ==============================================================================
 # External file-converter tool

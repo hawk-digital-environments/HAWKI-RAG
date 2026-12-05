@@ -4,7 +4,7 @@ This inventory counts distinct configuration names, including first-party runtim
 
 The consumer column gives representative owners. `backend/` means `python_backend/src/hawki_backend/`. Package and service paths are relative to `python_rag/`, and an ellipsis abbreviates their import package. **Manual** refers to the supplied Compose deployments. **prod** means the operator supplies or verifies the value for production. **when selected** applies only to the named integration, provider or tool. No row requires entering an internal credential for ordinary local startup. A default for an inactive template is its example value only. A shared default or image adapter can still have a necessary independent consumer. An obsolete candidate has no identified RAWKI consumer and should be checked against operator-managed overlays before removal.
 
-The deployment table has **272 names**. Of these, 271 have a runtime, image or tool contract and one (`LOG_LEVEL`) retains an unverified upstream image contract. The primary owners are 213 first-party application and worker settings, 25 service-image/infrastructure inputs, 16 Docker/host/release inputs, 13 SDK/dependency inputs and four operator inputs. The separate tool, build/process and test tables contain 27, 28 and 36 names, respectively.
+The deployment table has **272 names**. Of these, 271 have a runtime, image or tool contract and one (`LOG_LEVEL`) retains an unverified upstream image contract. The primary owners are 213 first-party application and worker settings, 25 service-image/infrastructure inputs, 16 Docker/host/release inputs, 13 SDK/dependency inputs and four operator inputs. The separate tool, build/process and test tables contain 21, 28 and 36 names, respectively.
 
 The former deployment count of 275 included seven ineffective names and one rejected spelling. The project-wide env-file selector has also been retired. Six SDK inputs are now counted explicitly. This accounting includes compatibility aliases with active readers. Moving an image variable into a service adapter leaves it in the count.
 
@@ -56,7 +56,7 @@ Use the [operator contract and precedence guide](../Operations/5_environment_db_
 | `FILE_CONVERTER_SUPPORTED_EXTENSIONS` | Advertise the configured external converter's supported formats | backend/ops/service.py | `unset` | Both | no | DEFAULT | — | — | keep |
 | `FILE_CONVERTER_TOKEN` | File converter token | services/hawki_converter_worker/…/converter_worker/settings.py, _docker_production/env/backend.env | `local template fixture / required in production` | Both | prod | SECURITY-CRITICAL | — | — | keep |
 | `F_API_KEY` | Authenticate F service requests | External file-converter image | `FILE_CONVERTER_TOKEN` | Prod | no | SECURITY-CRITICAL | FILE_CONVERTER_TOKEN | — | keep |
-| `GPU_MIN_FREE_MB` | Select CPU when free GPU memory falls below this threshold | _docker_production/env/ollama.env, _docker_production/ollama/ollama-entrypoint.sh | `4096` | Both | no | DEFAULT | — | — | keep |
+| `GPU_MIN_FREE_MB` | Select CPU when free GPU memory falls below this threshold | docker-compose-gpu-override.yml, scripts/deployment/gpu_guard.sh, _docker_production/ollama/ollama-entrypoint.sh | `4096` | Both | no | DEFAULT | — | — | keep |
 | `GRAPH_DEBUG` | Graph debug | services/hawki_indexer_worker/…/indexer_worker/adapters/raganything/settings.py, services/hawki_indexer_worker/…/indexer_worker/indexing/graph_settings.py | `false` | Both | no | DEFAULT | — | — | keep |
 | `GRAPH_DEBUG_LLM` | Graph debug llm | services/hawki_indexer_worker/…/indexer_worker/adapters/raganything/settings.py | `false` | Both | no | DEFAULT | — | — | keep |
 | `GRAPH_DOC_MAX_CHARS` | Bound document characters passed to graph extraction | services/hawki_indexer_worker/…/indexer_worker/adapters/raganything/settings.py, services/hawki_indexer_worker/…/indexer_worker/indexing/graph_settings.py | `6000` | Both | no | DEFAULT | — | — | keep |
@@ -206,7 +206,7 @@ Use the [operator contract and precedence guide](../Operations/5_environment_db_
 | `RAG_BACKEND_QUERY_RERANKER_MIX_MODE` | Query reranker mix mode | backend/query/settings.py | `true` | Both | no | DEFAULT | — | — | keep |
 | `RAG_BACKEND_QUERY_RERANKER_MIX_WEIGHT` | Query reranker mix weight | backend/query/settings.py | `0.5` | Both | no | DEFAULT | — | — | keep |
 | `RAG_BACKEND_QUERY_RERANK_TOP_N` | Bound candidates passed to reranking | backend/query/settings.py | `20` | Both | no | DEFAULT | — | — | keep |
-| `RAG_BACKEND_READINESS_JWKS_KEY_ID` | Probe the public signing key by ID | backend/readiness.py, scripts/setup/provision_local_api.py | `local signing key ID / operator value in production` | Both | prod | SECURITY-CRITICAL | — | — | keep |
+| `RAG_BACKEND_READINESS_JWKS_KEY_ID` | Pin an optional readiness signing key by ID | backend/readiness.py, scripts/setup/provision_local_api.py | `any usable signing key for source / operator value for release` | Both | release | SECURITY-CRITICAL | — | — | keep |
 | `RAG_BACKEND_REQUIRE_READY_SCHEMA` | Check schema revision and runtime grants before starting recovery | backend/main.py | `true (Compose)` | Both | no | SECURITY-CRITICAL | — | — | keep |
 | `RAG_BACKEND_SERVICE_ONLY` | Enforce service principals | backend/auth/dependencies.py, backend/deployment.py | `true (Compose)` | Both | no | SECURITY-CRITICAL | — | — | keep |
 | `RAG_BACKEND_TEXT_INGESTION_ENABLED` | Enable admission and processing of direct text | backend/deployment.py, backend/readiness.py | `true` | Both | no | DEFAULT | — | — | keep |
@@ -225,11 +225,11 @@ Use the [operator contract and precedence guide](../Operations/5_environment_db_
 | `RAG_GRAPH_PREVIEW_DOC_LIMIT` | Graph preview doc limit | services/hawki_indexer_worker/…/indexer_worker/indexing/summary.py | `0` | Both | no | DEFAULT | — | — | keep |
 | `RAG_GRAPH_TERMS_PER_HIT` | Graph terms per hit | packages/retrieval/…/rag_retrieval/query/settings.py | `12` | Both | no | DEFAULT | — | — | keep |
 | `RAG_GRAPH_TERM_LIMIT` | Graph term limit | packages/retrieval/…/rag_retrieval/query/settings.py | `30` | Both | no | DEFAULT | — | — | keep |
-| `RAG_IMAGE_REPOSITORY` | Select the published runtime image repository | _docker_production/docker-compose.with-ollama-and-gpu.yml, _docker_production/docker-compose.yml | `digitalenvironments/hawki-rag` | Prod | when selected | REQUIRED | — | — | keep |
+| `RAG_IMAGE_REPOSITORY` | Select the published runtime image repository | _docker_production/docker-compose.yml | `digitalenvironments/hawki-rag` | Prod | when selected | REQUIRED | — | — | keep |
 | `RAG_ITERATIVE_RETRIEVAL` | Iterative retrieval | packages/retrieval/…/rag_retrieval/query/settings.py | `unset` | Both | no | DEFAULT | — | — | keep |
 | `RAG_MIN_SCORE` | Min score | packages/retrieval/…/rag_retrieval/query/settings.py | `0.1` | Both | no | DEFAULT | — | — | keep |
 | `RAG_MIN_SCORE_FALLBACK` | Min score fallback | packages/retrieval/…/rag_retrieval/query/settings.py | `0.2` | Both | no | DEFAULT | — | — | keep |
-| `RAG_OLLAMA_MODELS` | Select models pulled by the production Ollama addon | _docker_production/env/ollama.env, _docker_production/ollama/ollama-entrypoint.sh | `bge-m3 llama3.1:8b llama3.2:1b qwen2.5vl:7b` | Prod | no | DEFAULT | — | — | keep |
+| `RAG_OLLAMA_MODELS` | Select models pulled by the production Ollama addon | docker-compose-gpu-override.yml, scripts/deployment/gpu_guard.sh, _docker_production/ollama/ollama-entrypoint.sh | `bge-m3 llama3.1:8b llama3.2:1b qwen2.5vl:7b` | Prod | no | DEFAULT | — | — | keep |
 | `RAG_RERANKER_API_KEY` | Authenticate RAG RERANKER service requests | services/hawki_reranker/…/reranker/settings.py, docker/env/reranker.env | `RERANKER_API_KEY if set` | Both | when selected | SECURITY-CRITICAL | RERANKER_API_KEY | — | keep |
 | `RAG_RERANKER_HOST` | Reranker host | services/hawki_reranker/…/reranker/settings.py | `0.0.0.0` | Both | no | DEFAULT | — | — | keep |
 | `RAG_RERANKER_MODEL` | Reranker model | packages/retrieval/…/rag_retrieval/adapters/reranker_factory.py, services/hawki_reranker/…/reranker/settings.py | `mixedbread-ai/mxbai-rerank-base-v1` | Both | no | DEFAULT | RERANKER_MODEL | — | keep |
@@ -246,7 +246,7 @@ Use the [operator contract and precedence guide](../Operations/5_environment_db_
 | `RAG_TEMPORAL_SHARED_ROOT` | Locate durable artifacts shared by the API and workers | backend/readiness.py, backend/text_ingestion/settings.py | `/shared` | Both | no | DEFAULT | — | — | keep |
 | `RAG_TEMPORAL_WORKER_LOG_PATH` | Temporal worker log path | packages/worker_runtime/…/worker_runtime/logging.py | `per-stage log path` | Both | no | DEFAULT | — | — | keep |
 | `RAG_URL_SITE_PROFILE_ROOT` | Server-owned approved crawler profiles | backend/url_ingestion/settings.py | `unset` | Both | no | DEFAULT | — | — | keep |
-| `RAG_VERSION` | Select the matched release tags for production images | _docker_production/docker-compose.with-ollama-and-gpu.yml, _docker_production/docker-compose.yml | `operator-supplied release` | Prod | prod | REQUIRED | — | — | keep |
+| `RAG_VERSION` | Select the matched release tags for production images | _docker_production/docker-compose.yml | `operator-supplied release` | Prod | prod | REQUIRED | — | — | keep |
 | `RAG_WORKER_CALLBACK_MAX_AGE_SECONDS` | Reject stale signed callbacks | backend/deployment.py, _docker_production/env/backend.env | `300` | Both | no | SECURITY-CRITICAL | — | — | keep |
 | `RAG_WORKER_CALLBACK_RETRY_ATTEMPTS` | Bound callback retries | services/hawki_converter_worker/…/converter_worker/settings.py, services/hawki_indexer_worker/…/indexer_worker/settings.py | `3` | Both | no | DEFAULT | — | — | keep |
 | `RAG_WORKER_CALLBACK_SECRET` | Sign and verify internal callbacks | backend/deployment.py, backend/main.py | `generated locally / required in production` | Both | prod | SECURITY-CRITICAL | — | — | keep |
@@ -291,37 +291,31 @@ Use the [operator contract and precedence guide](../Operations/5_environment_db_
 
 ## Make and build tooling
 
-27 distinct names.
+21 distinct names.
 
 | Name | Purpose | Consumer | Default | Scope | Manual | Classification | Related setting | Historical | Decision |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | `BASE_COMPOSE_FILE` | Base compose file | Makefile | `docker-compose.yml` | Make | no | DEFAULT | — | — | keep |
 | `BUILD_STACK` | Build local runtime images before startup | Makefile | `1` | Make | no | DEFAULT | — | — | keep |
 | `COMPOSE_BIN` | Compose bin | Makefile | `docker compose` | Make | no | DEFAULT | — | — | keep |
-| `COMPOSE_FILE_LIST` | Select the ordered Compose files for Make-managed commands | Makefile | `selected overlays` | Make | no | DEFAULT | COMPOSE_FILE | — | keep |
+| `COMPOSE_FILE_LIST` | Select the ordered base and optional Compose files for Make-managed commands | Makefile | `docker-compose.yml` | Make | no | DEFAULT | COMPOSE_FILE | — | keep |
 | `COMPOSE_FILE_SEP` | Compose file sep | Makefile | `:` | Make | no | DEFAULT | — | — | keep |
 | `COMPOSE_PARALLEL_LIMIT` | Compose parallel limit | Compose CLI, Makefile | `1` | Make | no | DEFAULT | — | — | keep |
 | `COMPOSE_PROFILES` | Compose profiles | Compose CLI, Makefile | `none` | Make | no | DEFAULT | — | — | keep |
 | `CORE_PROFILES_BASE` | Core profiles base | Makefile | `unset` | Make | no | DEFAULT | — | — | keep |
 | `DOCKER_DEFAULT_PLATFORM` | Clear inherited platform on Darwin before invoking Compose | Makefile, Docker CLI | `cleared on Darwin` | Make | no | AUTOMATIC | — | — | keep |
 | `ENV_FILE` | Select the local Compose project environment | Makefile | `.env if present, else .env.example` | Make | no | DEFAULT | — | — | keep |
-| `EXTERNAL_MODELS_COMPOSE` | External models compose | Makefile | `docker-compose.external-models.yml` | Make | no | DEFAULT | — | — | keep |
 | `FILE_CONVERTER_CONTAINER` | Locate the optional file converter for local networking | Makefile | `hawki-toolkit-file-converter-file-converter-1` | Make | no | DEFAULT | — | — | keep |
 | `FILE_CONVERTER_DIR` | File converter dir | Makefile | `../hawki-toolkit-file-converter` | Make | no | DEFAULT | — | — | keep |
 | `FILE_CONVERTER_PROJECT` | File converter project | Makefile | `hawki-toolkit-file-converter` | Make | no | DEFAULT | — | — | keep |
-| `GPU_OVERRIDE_COMPOSE` | Gpu override compose | Makefile | `docker-compose-gpu-override.yml` | Make | no | DEFAULT | — | — | keep |
-| `KEEP_OLLAMA_MODELS` | Retain downloaded models during an explicit teardown | Makefile | `0` | Make | no | DEFAULT | — | — | keep |
-| `LOCAL_OVERRIDE_COMPOSE` | Local override compose | Makefile | `docker-compose.local.yml` | Make | no | DEFAULT | — | — | keep |
-| `OLLAMA_CONTAINER` | Ollama container | Makefile | `hawki_ollama` | Make | no | DEFAULT | — | — | keep |
 | `PYTEST_DISABLE_PLUGIN_AUTOLOAD` | Pytest disable plugin autoload | Makefile | `1 (RAG tests)` | Make | no | DEFAULT | — | — | keep |
 | `PYTHON_RERANKER_ENV` | Isolate the reranker dependency environment | Makefile | `.venv-reranker` | Make | no | DEFAULT | — | — | keep |
 | `PYTHON_TORCH_EXTRA` | Python torch extra | Makefile | `unset` | Make | no | DEFAULT | — | — | keep |
 | `PYTHON_UV_CACHE` | Locate the uv cache for Make-managed Python tasks | Makefile | `/tmp/rawki-uv-cache` | Make | no | DEFAULT | — | — | keep |
-| `TEARDOWN_DATA_VOLUMES` | Teardown data volumes | Makefile | `hawki-rag_hawki_postgres_data hawki-rag_qdrant_data hawki-rag_neo4j_data rawki_shared_storage` | Make | no | DEFAULT | — | — | keep |
 | `USE_OLLAMA_GPU` | Request CPU, GPU or automatic device selection | Makefile | `auto` | Make | no | DEFAULT | — | — | keep |
 | `UV_CACHE_DIR` | Uv cache dir | Makefile | `PYTHON_UV_CACHE` | Make | no | DEFAULT | — | — | keep |
 | `UV_PROJECT_ENVIRONMENT` | Uv project environment | Makefile | `selected uv environment` | Make | no | DEFAULT | — | — | keep |
-| `WITH_OLLAMA` | Start and pull bundled models | Makefile | `1` | Make | no | DEFAULT | — | — | keep |
+| `WITH_OLLAMA` | Select the native Ollama profile | Makefile | `1` | Source | optional | DEFAULT | — | — | keep |
 
 ## Image build and process settings
 
@@ -416,3 +410,5 @@ The following spellings had no effective RAWKI runtime behavior. Remove them fro
 | Former integrations | `WEB_SEARCH_PROVIDER`, `BRAVE_SEARCH_API_KEY`, `TAVILY_SEARCH_API_KEY`, `CRAWL4AI_API_TOKEN`, `MEMCACHED_HOST`, `AWS_BUCKET`, `AWS_USE_PATH_STYLE_ENDPOINT` |
 
 Use `ENV_FILE` with Make to select the project file. The former `RAG_COMPOSE_ENV_FILE` selector is retired. The Ollama provider still rejects `OLLAMA_BASE_URL` and reports the supported `OLLAMA_API_URL` spelling.
+
+The standalone release selects NVIDIA artifacts through its GPU Compose add-on. The source launcher adds `docker-compose-gpu-override.yml` according to `USE_OLLAMA_GPU` and maps its numeric `WITH_OLLAMA` choice to the native Ollama profile. See the [runtime guide](../Operations/python_runtime.md#deployment-entries-and-rollback).

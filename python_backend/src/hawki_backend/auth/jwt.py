@@ -26,11 +26,12 @@ from jwt.exceptions import (
 from hawki_backend.auth.errors import AuthenticationError, AuthFailureReason
 from hawki_backend.auth.jwks import KeyProvider, SigningKey
 from hawki_backend.auth.models import AuthenticatedPrincipal, PrincipalKind
-from hawki_backend.settings import AuthSettings
+from hawki_backend.settings import LOCAL_ISSUER, AuthSettings
 
 _MAX_TOKEN_BYTES = 8192
 _MAX_SUBJECT_LENGTH = 255
 _REQUIRED_CLAIMS = ("exp", "sub", "iss", "aud")
+_LOCAL_TOKEN_EXPIRATION = 253402300799
 
 
 class JwtAuthenticator:
@@ -172,7 +173,11 @@ class JwtAuthenticator:
         expires_at = _numeric_date(claims, "exp", required=True)
         if expires_at is None:
             raise AuthenticationError(AuthFailureReason.MISSING_CLAIM)
-        if now >= expires_at + leeway:
+        local_fixed_expiry = (
+            self._settings.issuer == LOCAL_ISSUER
+            and expires_at == _LOCAL_TOKEN_EXPIRATION
+        )
+        if now >= expires_at + (0 if local_fixed_expiry else leeway):
             raise AuthenticationError(AuthFailureReason.EXPIRED_TOKEN)
         not_before = _numeric_date(claims, "nbf", required=False)
         if not_before is not None and now < not_before - leeway:
@@ -180,7 +185,11 @@ class JwtAuthenticator:
         issued_at = _numeric_date(claims, "iat", required=False)
         if issued_at is not None and issued_at > now + leeway:
             raise AuthenticationError(AuthFailureReason.ISSUED_IN_FUTURE)
-        self._check_lifetime(expires_at, issued_at, now)
+        if local_fixed_expiry:
+            if issued_at is None or issued_at >= expires_at:
+                raise AuthenticationError(AuthFailureReason.INVALID_CLAIM)
+        else:
+            self._check_lifetime(expires_at, issued_at, now)
         return (
             datetime.fromtimestamp(expires_at, tz=timezone.utc),
             issued_at,

@@ -19,6 +19,7 @@ import jwt
 
 MATERIAL = Path("/run/rawki-local-auth")
 ISSUER = "https://rawki-local-auth:8443"
+TOKEN_EXPIRATION = 253402300799  # 9999-12-31 23:59:59 UTC
 
 
 @asynccontextmanager
@@ -100,14 +101,18 @@ async def token(request: Request):
             "scope": " ".join(scopes),
             "iat": now,
             "nbf": now,
-            "exp": now + 300,
+            "exp": TOKEN_EXPIRATION,
             "jti": uuid4().hex,
         },
         request.app.state.key,
         algorithm="RS256",
         headers={"kid": config["kid"]},
     )
-    response = {"access_token": access_token, "token_type": "Bearer", "expires_in": 300}
+    response = {
+        "access_token": access_token,
+        "token_type": "Bearer",
+        "expires_in": TOKEN_EXPIRATION - now,
+    }
     from fastapi.responses import JSONResponse
 
     return JSONResponse(

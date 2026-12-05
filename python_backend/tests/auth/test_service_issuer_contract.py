@@ -1,7 +1,11 @@
-"""Verify real service issuer output using the unchanged Python JWT/JWKS boundary."""
+"""Verify service issuer output using the Python JWT/JWKS boundary."""
 
 import asyncio
 import base64
+import hashlib
+from pathlib import Path
+import runpy
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -13,7 +17,7 @@ from hawki_backend.auth.jwt import JwtAuthenticator
 from hawki_backend.auth.models import PrincipalKind
 from hawki_backend.authorization import InMemoryGrantReader, LocalGrantPolicy
 from hawki_backend.main import create_app
-from hawki_backend.settings import AuthSettings
+from hawki_backend.settings import AuthSettings, load_auth_settings
 
 from .conftest import JwksTransport, key_set
 
@@ -47,9 +51,11 @@ def _mint(key: object, variant: str) -> str:
     )
 
 
-def _verifier(jwk: dict[str, str]) -> JwtAuthenticator:
+def _verifier(
+    jwk: dict[str, str], *, settings: AuthSettings | None = None, now: int = _TIME
+) -> JwtAuthenticator:
     """Resolve the public test JWK through the real HTTPS JWKS parser."""
-    settings = AuthSettings(
+    settings = settings or AuthSettings(
         issuer="https://issuer.example.test",
         audience="hawki-backend",
         jwks_url="https://issuer.example.test/.well-known/jwks.json",
@@ -65,8 +71,88 @@ def _verifier(jwk: dict[str, str]) -> JwtAuthenticator:
     return JwtAuthenticator(
         settings,
         JwksKeyProvider(settings, client=transport.client()),
-        clock=lambda: _TIME,
+        clock=lambda: now,
     )
+
+
+def test_local_issuer_fixed_expiry_and_managed_lifetime_cap(
+    monkeypatch, rsa_signing_key, rsa_public_jwk
+) -> None:
+    root = Path(__file__).resolve().parents[3]
+    issuer = runpy.run_path(str(root / "docker/local_auth/server.py"))
+    monkeypatch.setitem(
+        issuer["token"].__globals__, "time", SimpleNamespace(time=lambda: _TIME)
+    )
+    issuer_url = "https://rawki-local-auth:8443"
+    app = issuer["app"]
+    app.state.key = rsa_signing_key
+    app.state.config = {
+        "audience": "hawki-backend",
+        "kid": "service-test-key",
+        "clients": {
+            "hawki-service": {
+                "sha256": hashlib.sha256(b"fixture-secret").hexdigest(),
+                "tenant_id": "default",
+                "scopes": ["rag:query"],
+            }
+        },
+    }
+
+    async def request() -> httpx.Response:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url=issuer_url
+        ) as client:
+            return await client.post(
+                "/token",
+                auth=("hawki-service", "fixture-secret"),
+                data={"grant_type": "client_credentials", "scope": "rag:query"},
+            )
+
+    expiry = 253402300799
+    response = asyncio.run(request())
+    assert response.status_code == 200
+    token = response.json()["access_token"]
+    assert response.json()["expires_in"] == expiry - _TIME
+    local = load_auth_settings(
+        {
+            "RAG_BACKEND_AUTH_ISSUER": issuer_url,
+            "RAG_BACKEND_AUTH_AUDIENCE": "hawki-backend",
+            "RAG_BACKEND_AUTH_JWKS_URL": issuer_url + "/jwks.json",
+            "RAG_BACKEND_AUTH_CLIENTS": '{"hawki-service":"service"}',
+            "SSL_CERT_FILE": "/opt/rawki-trust/ca-bundle.pem",
+        }
+    )
+    assert local is not None
+    verified = _verifier(rsa_public_jwk, settings=local).authenticate(token)
+    assert verified.expires_at.isoformat() == "9999-12-31T23:59:59+00:00"
+    assert verified.tenant_id == "default"
+    assert verified.scopes == frozenset({"rag:query"})
+    assert verified.client_id == "hawki-service"
+    with pytest.raises(AuthenticationError) as error:
+        _verifier(rsa_public_jwk, settings=local, now=expiry).authenticate(token)
+    assert error.value.reason is AuthFailureReason.EXPIRED_TOKEN
+
+    claims = jwt.decode(
+        token,
+        rsa_signing_key.public_key(),
+        algorithms=["RS256"],
+        audience="hawki-backend",
+        issuer=issuer_url,
+        options={"verify_iat": False, "verify_nbf": False},
+    )
+    for settings, changes in (
+        (None, {"iss": "https://issuer.example.test"}),
+        (local, {"exp": expiry + 1}),
+    ):
+        modified = jwt.encode(
+            claims | changes,
+            rsa_signing_key,
+            algorithm="RS256",
+            headers={"kid": "service-test-key"},
+        )
+        with pytest.raises(AuthenticationError) as error:
+            _verifier(rsa_public_jwk, settings=settings).authenticate(modified)
+        assert error.value.reason is AuthFailureReason.LIFETIME_TOO_LONG
 
 
 def test_service_signer_token_is_accepted(rsa_signing_key, rsa_public_jwk) -> None:

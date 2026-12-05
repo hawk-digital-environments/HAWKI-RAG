@@ -1,5 +1,5 @@
-# Explicit local development only. Generate the ignored files first with
-# scripts/setup/provision_local_api.py. No production service or issuer is changed.
+# Disposable identity and queue bindings selected by make up. Load after the
+# root docker-compose.yml so relative paths resolve from the repository root.
 x-local-queues: &local_queues
   TEMPORAL_RAG_WORKFLOW_TASK_QUEUE: &workflow_queue rawki-local-workflow
   TEMPORAL_RAG_SCRAPER_TASK_QUEUE: &scraper_queue rawki-local-scraper
@@ -8,18 +8,15 @@ x-local-queues: &local_queues
   TEMPORAL_RAG_INGESTION_TASK_QUEUE: *indexer_queue
 
 x-local-callback: &local_callback
-  path: ./.secrets/local-api/worker-callback.env
+  path: ${HOME}/.local/share/rawki/worker-callback.env
   required: false
 
+x-credential: &credential
+  type: bind
+  read_only: true
+  bind: {create_host_path: false}
+
 x-local-runtime-worker: &local_runtime_worker
-  volumes:
-    - shared_storage:/shared
-  group_add: !override
-    - "${PGID:-1000}"
-  networks: [default, hawki-network]
-  depends_on:
-    rag_backend:
-      condition: service_healthy
   restart: unless-stopped
   stop_grace_period: 60s
 
@@ -30,39 +27,20 @@ services:
     <<: *local_runtime_worker
     environment:
       TEMPORAL_RAG_WORKFLOW_TASK_QUEUE: *workflow_queue
-    image: hawki-rag-workflow-worker:local
-    build:
-      context: .
-      dockerfile: python_rag/Dockerfile
-      target: workflow-runtime
-    depends_on: !override
-      temporal:
-        condition: service_started
+    volumes: [shared_storage:/shared]
+    group_add: ["${PGID:-1000}"]
 
   scraper_worker:
     <<: *local_runtime_worker
     environment:
       TEMPORAL_RAG_SCRAPER_TASK_QUEUE: *scraper_queue
     env_file: [*local_callback]
-    image: hawki-rag-scraper-worker:local
-    build:
-      context: .
-      dockerfile: python_rag/Dockerfile
-      target: scraper-runtime
-    depends_on:
-      rag_backend:
-        condition: service_started
 
   converter_worker:
     <<: *local_runtime_worker
     environment:
       TEMPORAL_RAG_CONVERTER_TASK_QUEUE: *converter_queue
     env_file: [*local_callback]
-    image: hawki-rag-converter-worker:local
-    build:
-      context: .
-      dockerfile: python_rag/Dockerfile
-      target: converter-runtime
 
   indexer_worker:
     <<: *local_runtime_worker
@@ -70,19 +48,11 @@ services:
       TEMPORAL_RAG_INDEXER_TASK_QUEUE: *indexer_queue
       TEMPORAL_RAG_INGESTION_TASK_QUEUE: *indexer_queue
     env_file: [*local_callback]
-    image: hawki-rag-indexer-worker:local
-    build:
-      context: .
-      dockerfile: python_rag/Dockerfile
-      target: indexer-runtime
-
-  rag_reranker:
-    volumes:
-      - rawki_local_reranker_cache:/home/rawki/.cache/huggingface/hub
 
   rawki_local_auth:
-    image: hawki-backend:local
+    image: hawki-backend:local${RAG_BACKEND_RERANKER_EXTRA:+-}${RAG_BACKEND_RERANKER_EXTRA:-}
     pull_policy: never
+    ports: ["127.0.0.1:18443:8443"]
     entrypoint: ["python", "-m", "uvicorn"]
     command:
       - server:app
@@ -94,7 +64,21 @@ services:
       - --no-access-log
     volumes:
       - ./docker/local_auth/server.py:/opt/rawki-local-auth/server.py:ro
-      - ./.secrets/local-api/issuer:/run/rawki-local-auth:ro
+      - <<: *credential
+        source: ${HOME}/.local/share/rawki/issuer/issuer.json
+        target: /run/rawki-local-auth/issuer.json
+      - <<: *credential
+        source: ${HOME}/.local/share/rawki/issuer/signing.pem
+        target: /run/rawki-local-auth/signing.pem
+      - <<: *credential
+        source: ${HOME}/.local/share/rawki/issuer/server.key
+        target: /run/rawki-local-auth/server.key
+      - <<: *credential
+        source: ${HOME}/.local/share/rawki/issuer/server.pem
+        target: /run/rawki-local-auth/server.pem
+      - <<: *credential
+        source: ${HOME}/.local/share/rawki/issuer/ca.pem
+        target: /run/rawki-local-auth/ca.pem
     networks:
       default:
         aliases: [rawki-local-auth]
@@ -106,18 +90,29 @@ services:
     restart: unless-stopped
 
   rag_backend:
-    environment: *local_queues
+    ports: ["127.0.0.1:18080:80"]
+    environment:
+      <<: *local_queues
+      SSL_CERT_FILE: /opt/rawki-trust/ca-bundle.pem
+      RAG_BACKEND_DATASET_GRAPH_ENABLED: "true"
+      RAG_BACKEND_AUTH_TENANT_CLAIM: tenant_id
+      RAG_BACKEND_AUTH_ALGORITHMS: RS256
+      NEO4J_DATABASE: "${NEO4J_DATABASE:-neo4j}"
+      RAG_BACKEND_TEXT_INGESTION_QDRANT_API_KEY: "${RAG_BACKEND_TEXT_INGESTION_QDRANT_API_KEY-${QDRANT_API_KEY:-}}"
+      RAG_BACKEND_QUERY_MODELS: "${RAG_BACKEND_QUERY_MODELS:-}"
+      RAG_BACKEND_DATASET_EMBEDDING_PROVIDER: "${RAG_BACKEND_DATASET_EMBEDDING_PROVIDER:-ollama}"
+      RAG_BACKEND_DATASET_EMBEDDING_MODEL: "${RAG_BACKEND_DATASET_EMBEDDING_MODEL:-}"
+      OLLAMA_EMBED_MODEL: "${OLLAMA_EMBED_MODEL:-bge-m3}"
+      OLLAMA_RAG_MODEL: "${OLLAMA_RAG_MODEL:-llama3.1:8b}"
+      OLLAMA_VISION_MODEL: "${OLLAMA_VISION_MODEL:-qwen2.5vl:7b}"
     env_file:
-      - ./.secrets/local-api/backend.env
-      - ./docker/env/local-backend.env
+      - path: ${HOME}/.local/share/rawki/backend.env
+        required: false
       - *local_callback
     volumes:
-      - ./.secrets/local-api/trust:/opt/rawki-trust:ro
+      - <<: *credential
+        source: ${HOME}/.local/share/rawki/trust/ca-bundle.pem
+        target: /run/rawki-trust/ca-bundle.pem
     depends_on:
       rawki_local_auth:
         condition: service_healthy
-
-volumes:
-  rawki_local_reranker_cache:
-    external: true
-    name: rawki_local_reranker_cache

@@ -13,7 +13,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.engine import make_url, URL
 from sqlalchemy.exc import SQLAlchemyError
 
-from hawki_backend.historical_archive import EMPTY_DATABASE
+from hawki_backend.historical_archive import EMPTY_DATABASE, INSTALLATION_MARKER
 from hawki_backend.persistence.schema import SCHEMA_NAME
 from hawki_backend.readiness import (
     check_database,
@@ -47,7 +47,12 @@ def main(fresh_only: bool) -> None:
         try:
             check_database(env)
         except (SQLAlchemyError, ValueError):
-            pass  # The administrator checks whether this is an untouched database.
+            shared = INSTALLATION_MARKER.parent
+            if not shared.is_mount() or any(shared.iterdir()):
+                raise SystemExit(
+                    "The database failed readiness and shared storage is not empty. "
+                    "Restore the database and credentials that belong to this storage."
+                ) from None
         else:
             print('{"runtime_role_check": "PASS"}')
             return

@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import secrets
 import subprocess
+import sys
 from tempfile import NamedTemporaryFile
 
 import certifi
@@ -21,7 +22,7 @@ from cryptography.x509.oid import NameOID
 from sqlalchemy.engine import make_url, URL
 
 ROOT = Path(__file__).resolve().parents[2]
-MATERIAL = ROOT / ".secrets/local-api"
+MATERIAL = Path.home() / ".local/share/rawki"
 ISSUER = "https://rawki-local-auth:8443"
 KID = "rawki-local-development-1"
 BACKEND_ENV = MATERIAL / "backend.env"
@@ -127,7 +128,7 @@ def certificate_material(private):
             )
             .sign(ca_key, hashes.SHA256())
         )
-        write(ca_path, ca.public_bytes(serialization.Encoding.PEM), 0o644)
+        write(ca_path, ca.public_bytes(serialization.Encoding.PEM))
     leaf_key = key(private / "server.key")
     leaf_path = private / "server.pem"
     if not leaf_path.exists():
@@ -176,46 +177,17 @@ def certificate_material(private):
             )
             .sign(ca_key, hashes.SHA256())
         )
-        write(leaf_path, leaf.public_bytes(serialization.Encoding.PEM), 0o644)
+        write(leaf_path, leaf.public_bytes(serialization.Encoding.PEM))
     trust = MATERIAL / "trust"
-    trust.mkdir(exist_ok=True, mode=0o755)
-    trust.chmod(0o755)
+    trust.mkdir(exist_ok=True, mode=0o700)
     write(
         trust / "ca-bundle.pem",
         Path(certifi.where()).read_bytes() + b"\n" + ca_path.read_bytes(),
-        0o644,
     )
 
 
 def env_value(value):
     return "'" + str(value).replace("\\", "\\\\").replace("'", "\\'") + "'"
-
-
-def _model_settings(base: dict[str, str]) -> dict[str, str]:
-    query_models = base.get("RAG_BACKEND_QUERY_MODELS")
-    if not query_models:
-        query_models = json.dumps(
-            {
-                "ollama": {
-                    "chat_model": base["OLLAMA_RAG_MODEL"],
-                    "vision_model": base["OLLAMA_VISION_MODEL"],
-                }
-            },
-            separators=(",", ":"),
-        )
-    provider = base.get("RAG_BACKEND_DATASET_EMBEDDING_PROVIDER", "ollama")
-    embedding_model = base.get("RAG_BACKEND_DATASET_EMBEDDING_MODEL")
-    if not embedding_model and provider == "ollama":
-        embedding_model = base["OLLAMA_EMBED_MODEL"]
-    if not embedding_model:
-        raise ValueError(
-            "Set RAG_BACKEND_DATASET_EMBEDDING_MODEL for local development"
-        )
-    return {
-        "RAG_BACKEND_QUERY_MODELS": query_models,
-        "RAG_BACKEND_DATASET_EMBEDDING_PROVIDER": provider,
-        "RAG_BACKEND_DATASET_EMBEDDING_MODEL": embedding_model,
-    }
 
 
 def runtime_dsn(base: dict[str, str], previous: str | None) -> str:
@@ -267,39 +239,44 @@ def main():
     context = docker_json("context", "inspect")[0]
     if not context["Endpoints"]["docker"]["Host"].startswith("unix://"):
         raise ValueError("A local Unix Docker context is required")
+    if sys.argv[1:] == ["--check-host"]:
+        return
     env_file = os.environ.get("ENV_FILE") or (
         ".env" if (ROOT / ".env").is_file() else ".env.example"
     )
-    files = ("-f", "docker-compose.yml")
-    has_existing_config = BACKEND_ENV.is_file()
-    if has_existing_config:
-        files += ("-f", "docker-compose.local.yml")
+    files = ()
+    if not os.environ.get("COMPOSE_FILE"):
+        base_file = os.environ.get("BASE_COMPOSE_FILE", "docker-compose.yml")
+        files = ("-f", base_file, "-f", "docker/compose/local.yml")
     config = docker_json(
         "compose", "--env-file", env_file, *files, "config", "--format", "json"
     )
     services = config["services"]
+    backend_env = services["rag_backend"]["environment"]
     if "change_me" in (
         os.environ.get("RAG_WORKER_CALLBACK_SECRET"),
-        services["rag_backend"]["environment"].get("RAG_WORKER_CALLBACK_SECRET"),
+        backend_env.get("RAG_WORKER_CALLBACK_SECRET"),
     ):
         raise ValueError("The callback signing credential must not be a placeholder")
-    base = config["x-local-provisioning"]
+    if backend_env.get(
+        "RAG_BACKEND_DATASET_EMBEDDING_PROVIDER"
+    ) != "ollama" and not backend_env.get("RAG_BACKEND_DATASET_EMBEDDING_MODEL"):
+        raise ValueError(
+            "Set RAG_BACKEND_DATASET_EMBEDDING_MODEL for local development"
+        )
+    base = {
+        **config["x-local-provisioning"],
+        "DB_DATABASE": services["postgres"]["environment"]["POSTGRES_DB"],
+    }
     if base.get("DB_HOST") != "postgres":
         raise ValueError("Local provisioning requires the Compose postgres service")
-    model_settings = _model_settings(base)
-    (ROOT / ".secrets").mkdir(exist_ok=True, mode=0o700)
-    (ROOT / ".secrets").chmod(0o700)
-    MATERIAL.mkdir(exist_ok=True, mode=0o755)
-    MATERIAL.chmod(0o755)
+    MATERIAL.mkdir(parents=True, exist_ok=True, mode=0o700)
+    MATERIAL.chmod(0o700)
     provision_callback_secret(MATERIAL)
     private = MATERIAL / "issuer"
     private.mkdir(exist_ok=True, mode=0o700)
     private.chmod(0o700)
-    previous = (
-        services["rag_backend"]["environment"].get("RAG_BACKEND_DB_DSN")
-        if has_existing_config
-        else None
-    )
+    previous = backend_env.get("RAG_BACKEND_DB_DSN") if BACKEND_ENV.is_file() else None
     management_secret = secret("management-client.secret")
     hawki_secret = secret("hawki-client.secret")
     certificate_material(private)
@@ -331,7 +308,6 @@ def main():
             dict.fromkeys(config["clients"], "service")
         ),
         "RAG_BACKEND_READINESS_JWKS_KEY_ID": KID,
-        **model_settings,
     }
     output = (
         "# Ignored local development settings. Never commit or print values.\n"

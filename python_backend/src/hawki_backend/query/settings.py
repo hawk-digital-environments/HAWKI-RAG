@@ -388,9 +388,15 @@ def load_query_models(source: Mapping[str, str]) -> Mapping[str, ProviderModels]
     """Parse and validate the server-owned provider model registry."""
 
     raw = source.get(_env_name("MODELS"))
-    if raw is None:
+    chat_model = source.get("OLLAMA_RAG_MODEL")
+    vision_model = source.get("OLLAMA_VISION_MODEL")
+    # The source local overlay passes the same Ollama defaults as its worker.
+    if not raw and chat_model and vision_model:
+        parsed = {"ollama": {"chat_model": chat_model, "vision_model": vision_model}}
+    elif raw is None:
         raise QueryConfigurationError(f"{_env_name('MODELS')} is required")
-    parsed = _json_object(raw, "MODELS")
+    else:
+        parsed = _json_object(raw, "MODELS")
     if not parsed:
         raise QueryConfigurationError(
             f"{_env_name('MODELS')} must define at least one provider"

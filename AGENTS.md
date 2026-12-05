@@ -6,6 +6,8 @@ correctness, security, simplicity, maintainability, and operational reliability.
 These instructions guide work within the scope of the assigned task. Architectural
 direction alone does not authorize a migration.
 
+Native functionality before custom implementation. Do not implement custom health monitoring, dependency management, startup orchestration, configuration validation, database administration, or recovery mechanisms when the existing infrastructure already provides the required guarantees. Every additional script, configuration option, and abstraction must have a demonstrated purpose.
+
 ## Architecture and ownership
 
 - FastAPI in `python_backend/` owns the private-network REST and MCP interfaces,
@@ -70,6 +72,12 @@ integrity, or durable execution is a reason to retain it.
   Follow the [runtime preservation rules](_documentation/Operations/python_runtime.md#historical-evidence-and-reservations).
 
 ## Configuration, dependencies, and deployment
+
+- At the repository root, keep exactly two deployment Compose files. Use
+  `docker-compose.yml` for standard deployments and
+  `docker-compose-gpu-override.yml` for NVIDIA settings.
+  Keep ordinary service definitions in the shared runtime. Select the GPU
+  override independently of bundled Ollama.
 
 - Give each setting an active consumer, documented purpose, and consistent
   default. Trace consumers before removing a setting. Preserve separate

@@ -21,6 +21,20 @@ EMPTY_DATABASE = """SELECT NOT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname 
 INSTALLATION_MARKER = Path("/shared/.rawki-installation")
 
 
+def read_installation_marker(path: Path) -> tuple[str, str]:
+    """Read the installation identity and any required historical record digest."""
+    if path.is_symlink():
+        raise ValueError("Invalid installation marker")
+    with path.open(encoding="ascii") as marker:
+        value = marker.read(98)
+    identity, separator, digest = value.partition(":")
+    if len(identity) != 32 or (separator and len(digest) != 64):
+        raise ValueError("Invalid installation marker")
+    if any(char not in "0123456789abcdef" for char in identity + digest):
+        raise ValueError("Invalid installation marker")
+    return identity, digest
+
+
 def validate_record(record: dict) -> None:
     """Refuse an archive that could be mistaken for a completion or tenant grant."""
     if (
@@ -76,20 +90,16 @@ def require_unreserved(identifiers: Mapping[str, object]) -> None:
     try:
         root = Path(configured)
         try:
+            identity, required_digest = read_installation_marker(INSTALLATION_MARKER)
+        except FileNotFoundError:
+            identity, required_digest = "", ""
+        try:
             root.lstat()
         except FileNotFoundError:
-            if root != default_root or INSTALLATION_MARKER.is_symlink():
+            if root != default_root or not identity or required_digest:
                 raise ValueError("Missing historical archive") from None
-            if not INSTALLATION_MARKER.is_file():
-                raise ValueError("Missing installation identity")
-            # Only the migration role can attest a schema. The restricted
-            # login reads that attestation and checks for newly restored history.
-            with INSTALLATION_MARKER.open(encoding="ascii") as marker:
-                identity = marker.read(33)
-            if len(identity) != 32 or any(
-                c not in "0123456789abcdef" for c in identity
-            ):
-                raise ValueError("Invalid installation identity")
+            # A normal empty installation can lack an archive only while its
+            # migration-role attestation and empty public schema still agree.
             engine = build_engine(load_database_settings())
             try:
                 with engine.connect() as connection:
@@ -110,6 +120,7 @@ def require_unreserved(identifiers: Mapping[str, object]) -> None:
         if not root.is_absolute() or root.is_symlink() or not root.is_dir():
             raise ValueError("Archive storage is unavailable")
         records = []
+        required_record_found = not required_digest
         for path in sorted(root.glob("*.json")):
             if path.is_symlink():
                 raise ValueError("Archive link refused")
@@ -119,6 +130,9 @@ def require_unreserved(identifiers: Mapping[str, object]) -> None:
             record = json.loads(raw)
             validate_record(record)
             records.append(record)
+            required_record_found |= path.stem == required_digest
+        if not required_record_found:
+            raise ValueError("Required historical ownership record is missing")
         if not records:
             raise ValueError("Configured archive has no evidence records")
     except (

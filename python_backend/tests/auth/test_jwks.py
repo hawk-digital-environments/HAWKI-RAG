@@ -97,6 +97,22 @@ def test_static_provider_never_raises_an_unavailable_error(
 # ------------------------------------------------------------------- jwks keys
 
 
+def test_readiness_checks_configured_algorithms_and_optional_key_id(
+    auth_settings: AuthSettings,
+    ec_public_jwk: dict[str, str],
+) -> None:
+    transport = JwksTransport(body=key_set(ec_public_jwk))
+    settings = dataclasses.replace(auth_settings, algorithms=("ES256",))
+    provider = _provider(settings, transport)
+
+    provider.check_signing_keys()
+    provider.check_signing_keys(EC_KID)
+    with pytest.raises(AuthenticationUnavailableError):
+        provider.check_signing_keys("obsolete-key")
+    with pytest.raises(AuthenticationUnavailableError):
+        _provider(settings, JwksTransport(body=key_set())).check_signing_keys()
+
+
 def test_jwks_provider_serves_a_valid_rsa_key(
     auth_settings: AuthSettings,
     rsa_public_jwk: dict[str, str],

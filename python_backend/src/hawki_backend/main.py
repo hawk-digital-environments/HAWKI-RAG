@@ -285,15 +285,19 @@ def create_app(
 
     resolved_dataset_service = dataset_service
     if resolved_dataset_service is None and dataset_store is not None:
+        embedding_provider = os.environ.get(
+            "RAG_BACKEND_DATASET_EMBEDDING_PROVIDER", "ollama"
+        )
+        embedding_model = os.environ.get(
+            "RAG_BACKEND_DATASET_EMBEDDING_MODEL", "bge-m3"
+        )
+        if embedding_provider == "ollama" and not embedding_model:
+            embedding_model = os.environ.get("OLLAMA_EMBED_MODEL", embedding_model)
         resolved_dataset_service = DatasetService(
             dataset_store,
             QdrantCatalog.from_env(),
-            embedding_provider=os.environ.get(
-                "RAG_BACKEND_DATASET_EMBEDDING_PROVIDER", "ollama"
-            ),
-            embedding_model=os.environ.get(
-                "RAG_BACKEND_DATASET_EMBEDDING_MODEL", "bge-m3"
-            ),
+            embedding_provider=embedding_provider,
+            embedding_model=embedding_model,
             graph_enabled=_dataset_graph_default(),
             cleanup=DatasetCleanupCoordinator(
                 dataset_store,

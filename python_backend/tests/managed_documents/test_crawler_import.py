@@ -140,7 +140,7 @@ def backend(env, runner, monkeypatch):
         + ".redacted"
     )
     monkeypatch.setattr(
-        cli, "service_headers", lambda: {"Authorization": "Bearer " + token}
+        cli, "service_headers", lambda access: {"Authorization": "Bearer " + token}
     )
     env.authenticator.authenticate.return_value = replace(
         env.principal, scopes=frozenset({"rag:ingest", "rag:query"})
@@ -551,7 +551,8 @@ def test_query_visibility_and_renewed_identity(runner, monkeypatch):
         scope="rag:ingest rag:query",
     )
 
-    def credentials():
+    def credentials(access):
+        assert access == "ingest"
         token = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode()
         return {"Authorization": f"Bearer example.{token}.private"}
 
@@ -590,7 +591,7 @@ def test_query_visibility_and_renewed_identity(runner, monkeypatch):
 def test_readiness_overlay_keeps_base_worker_required():
     import yaml
 
-    overlay = yaml.safe_load((ROOT / "docker-compose.external-crawler.yml").read_text())
+    overlay = yaml.safe_load((ROOT / "docker/compose/external-crawler.yml").read_text())
     assert overlay == {
         "services": {"scraper_worker": {"profiles": ["managed-crawler"]}}
     }

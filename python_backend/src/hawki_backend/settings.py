@@ -27,6 +27,7 @@ from hawki_backend.auth.models import PrincipalKind
 
 _PREFIX = "RAG_BACKEND_AUTH_"
 _DB_PREFIX = "RAG_BACKEND_DB_"
+LOCAL_ISSUER = "https://rawki-local-auth:8443"
 
 _ALLOWED_ALGORITHMS = frozenset({"RS256", "PS256", "ES256"})
 _TENANT_CLAIM_PATTERN = re.compile(r"^[A-Za-z_][A-Za-z0-9_.:-]{0,63}$")
@@ -201,7 +202,7 @@ def load_auth_settings(environ: Mapping[str, str] | None = None) -> AuthSettings
     except ValueError as exc:
         raise AuthConfigurationError("Invalid service identity URL") from exc
     if hosts & {"rawki-local-auth", "rawki_local_auth"} and (
-        issuer != "https://rawki-local-auth:8443"
+        issuer != LOCAL_ISSUER
         or jwks != issuer + "/jwks.json"
         or source.get("SSL_CERT_FILE") != "/opt/rawki-trust/ca-bundle.pem"
     ):

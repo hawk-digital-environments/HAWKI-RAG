@@ -187,6 +187,15 @@ class JwksKeyProvider:
                 return None
             raise AuthenticationUnavailableError()
 
+    def check_signing_keys(self, kid: str | None = None) -> None:
+        """Check that the current JWKS contains a usable signing key."""
+        try:
+            keys = self._fetch_keys()
+        except _RefreshFailed as error:
+            raise AuthenticationUnavailableError() from error
+        if not keys or (kid is not None and kid not in keys):
+            raise AuthenticationUnavailableError()
+
     def close(self) -> None:
         """Release the HTTP client, when this provider created it."""
         if self._owns_client:
