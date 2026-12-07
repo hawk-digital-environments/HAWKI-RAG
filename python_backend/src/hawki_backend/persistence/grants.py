@@ -66,7 +66,7 @@ class DatabaseGrantReader:
                 reached, so no answer could be reached at all. The failure is
                 passed through unchanged and is never turned into a refusal.
         """
-        statement = _grant_statement(principal, dataset_id, action)
+        statement = grant_statement(principal, dataset_id, action)
         try:
             with self._engine.connect() as connection:
                 row = connection.execute(statement).fetchone()
@@ -86,7 +86,7 @@ class DatabaseGrantReader:
         raise AuthorizationUnavailableError()
 
 
-def _grant_statement(
+def grant_statement(
     principal: AuthenticatedPrincipal,
     dataset_id: str,
     action: AuthorizationAction,

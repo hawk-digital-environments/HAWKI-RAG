@@ -14,7 +14,7 @@ from sqlalchemy.dialects import postgresql
 
 from hawki_backend.auth.models import AuthenticatedPrincipal, PrincipalKind
 from hawki_backend.authorization.models import AuthorizationAction
-from hawki_backend.persistence.grants import DatabaseGrantReader, _grant_statement
+from hawki_backend.persistence.grants import DatabaseGrantReader, grant_statement
 
 
 def _principal(
@@ -94,7 +94,7 @@ def _compiled(
     action: AuthorizationAction = AuthorizationAction.QUERY,
 ) -> tuple[str, dict[str, Any]]:
     """Return the compiled statement and its parameters."""
-    statement = _grant_statement(
+    statement = grant_statement(
         principal if principal is not None else _principal(),
         dataset_id,
         action,
@@ -268,6 +268,6 @@ def test_the_statement_is_a_select_of_a_constant() -> None:
 
 
 def test_the_reader_uses_a_select_statement() -> None:
-    statement = _grant_statement(_principal(), "dataset-1", AuthorizationAction.QUERY)
+    statement = grant_statement(_principal(), "dataset-1", AuthorizationAction.QUERY)
 
     assert isinstance(statement, sa.Select)

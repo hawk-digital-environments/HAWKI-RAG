@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 import sqlalchemy as sa
 
 from hawki_backend.auth.models import AuthenticatedPrincipal, PrincipalKind
+from hawki_backend.persistence.engine import locked_row
 from hawki_backend.persistence.datasets import (
     lock_active_dataset,
     DatasetInactiveError,
@@ -19,7 +20,6 @@ from hawki_backend.persistence.datasets import (
 )
 
 from .errors import UrlIngestionError
-from .locking import one
 from .repository import require_grant
 from .schema import requests, generations, sources
 
@@ -35,7 +35,7 @@ def accept(
     action: str,
 ) -> dict:
     repository = service.repository
-    row, _ = repository.task(principal.tenant_id, task_id)
+    row, _ = repository.task(principal.tenant_id, task_id, include_generations=False)
     service.authorize(principal, row["dataset_id"])
     with repository.engine.begin() as connection:
         try:
@@ -45,7 +45,9 @@ def accept(
                 404, "The requested dataset is not available."
             ) from None
         require_grant(connection, principal, row["dataset_id"])
-        row = one(connection, requests, requests.c.request_id == row["request_id"])
+        row = locked_row(
+            connection, requests, requests.c.request_id == row["request_id"]
+        )
         if row["purpose"] != "start":
             raise UrlIngestionError(409, "Only URL execution tasks accept commands.")
         previous = row["task_command"]
@@ -61,7 +63,9 @@ def accept(
         ).mappings()
         targets = []
         for child in children:
-            source = one(connection, sources, sources.c.source_id == child["source_id"])
+            source = locked_row(
+                connection, sources, sources.c.source_id == child["source_id"]
+            )
             if action == "cancel":
                 # Completion records a workflow outcome, not remote drainage.
                 # Never fence a successor on behalf of this historical task.
@@ -201,13 +205,15 @@ def finish(service: "UrlIngestionService", row: dict) -> dict:
     intent = row["task_command"]
     action = intent["action"]
     with service.repository.engine.begin() as connection:
-        current = one(connection, requests, requests.c.request_id == row["request_id"])
+        current = locked_row(
+            connection, requests, requests.c.request_id == row["request_id"]
+        )
         if current["task_command"]["action"] != action:
             raise UrlIngestionError(409, "Task command ownership changed.")
         if current["task_command"]["state"] != "pending":
             return current
         for target in intent["targets"]:
-            source = one(
+            source = locked_row(
                 connection, sources, sources.c.source_id == target["source_id"]
             )
             if source["status"] != ("deleted" if action == "delete" else "cancelled"):

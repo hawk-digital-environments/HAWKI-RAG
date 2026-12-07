@@ -5,10 +5,28 @@ import json
 from typing import Literal
 
 import sqlalchemy as sa
-from sqlalchemy.engine import Engine
+from sqlalchemy.engine import Connection, Engine, RowMapping
 from sqlalchemy.exc import IntegrityError
 
 from .schema import operations
+
+
+def source_workflow_operation(
+    connection: Connection, workflow_id: str
+) -> RowMapping | None:
+    """Return a source operation only when the workflow ID identifies one row."""
+    rows = (
+        connection.execute(
+            sa.select(operations)
+            .where(
+                operations.c.workflow_id == workflow_id, operations.c.action == "source"
+            )
+            .limit(2)
+        )
+        .mappings()
+        .all()
+    )
+    return rows[0] if len(rows) == 1 else None
 
 
 def digest(value: object) -> str:

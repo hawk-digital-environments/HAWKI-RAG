@@ -152,11 +152,11 @@ def create_app(
             key_provider,
         )
 
-    resolved_policy = policy
     owned_engine: Engine | None = None
-    if resolved_policy is None:
-        reader = grant_reader
-        if reader is None:
+
+    def database_engine() -> Engine | None:
+        nonlocal owned_engine
+        if owned_engine is None:
             settings = (
                 database_settings
                 if database_settings is not None
@@ -164,26 +164,26 @@ def create_app(
             )
             if settings is not None:
                 owned_engine = build_engine(settings)
-                reader = DatabaseGrantReader(owned_engine)
+        return owned_engine
+
+    resolved_policy = policy
+    if resolved_policy is None:
+        reader = grant_reader
+        if reader is None and (engine := database_engine()) is not None:
+            reader = DatabaseGrantReader(engine)
         if reader is not None:
             resolved_policy = LocalGrantPolicy(reader)
 
     dataset_store: DatasetStore | None = None
     scope_resolver: DatasetScopeResolver | None = None
     if dataset_source == "database":
-        if owned_engine is None:
-            dataset_database = (
-                database_settings
-                if database_settings is not None
-                else load_database_settings()
+        engine = database_engine()
+        if engine is None:
+            raise QueryConfigurationError(
+                "RAG_BACKEND_QUERY_DATASET_SOURCE=database requires a "
+                "configured database"
             )
-            if dataset_database is None:
-                raise QueryConfigurationError(
-                    "RAG_BACKEND_QUERY_DATASET_SOURCE=database requires a "
-                    "configured database"
-                )
-            owned_engine = build_engine(dataset_database)
-        dataset_store = DatasetStore(owned_engine)
+        dataset_store = DatasetStore(engine)
         scope_resolver = DatabaseDatasetScopeRegistry(dataset_store)
 
     resolved_query_settings = (
@@ -206,13 +206,9 @@ def create_app(
     if resolved_workflow_control is None and os.environ.get(
         "RAG_WORKFLOW_CONTROL_ENABLED", ""
     ).lower() in {"1", "true", "yes"}:
-        if owned_engine is None:
-            control_database = database_settings or load_database_settings()
-            if control_database is not None:
-                owned_engine = build_engine(control_database)
-        if owned_engine is not None and control_secret:
+        if (engine := database_engine()) is not None and control_secret:
             resolved_workflow_control = WorkflowControl(
-                OperationRepository(owned_engine, dataset_source=dataset_source),
+                OperationRepository(engine, dataset_source=dataset_source),
                 TemporalControlClient(load_workflow_settings()),
             )
 
@@ -223,13 +219,9 @@ def create_app(
     )
     resolved_text_service = text_ingestion_service
     if resolved_text_service is None and resolved_text_settings.enabled:
-        if owned_engine is None:
-            text_database = database_settings or load_database_settings()
-            if text_database is not None:
-                owned_engine = build_engine(text_database)
-        if owned_engine is not None:
+        if (engine := database_engine()) is not None:
             resolved_text_service = TextIngestionService(
-                repository=TextOperationRepository(owned_engine),
+                repository=TextOperationRepository(engine),
                 artifacts=TextArtifactStorage(resolved_text_settings.shared_root),
                 vectors=TextVectorDeletion(resolved_text_settings),
                 settings=resolved_text_settings,
@@ -247,14 +239,10 @@ def create_app(
     if resolved_managed_service is None and os.environ.get(
         "RAG_BACKEND_MANAGED_DOCUMENTS_ENABLED", "false"
     ).lower() in {"1", "true", "yes"}:
-        if owned_engine is None:
-            managed_database = database_settings or load_database_settings()
-            if managed_database is not None:
-                owned_engine = build_engine(managed_database)
-        if owned_engine is not None:
+        if (engine := database_engine()) is not None:
             managed_settings = load_sink_settings()
             resolved_managed_service = ManagedService(
-                repository=ManagedRepository(owned_engine),
+                repository=ManagedRepository(engine),
                 storage=UploadStorage(managed_settings.shared_root),
                 policy=resolved_policy,
                 query_settings=resolved_query_settings,
@@ -267,14 +255,10 @@ def create_app(
     if resolved_url_service is None and (
         url_settings.enabled or resolved_managed_service is not None
     ):
-        if owned_engine is None:
-            url_database = database_settings or load_database_settings()
-            if url_database is not None:
-                owned_engine = build_engine(url_database)
-        if owned_engine is not None:
+        if (engine := database_engine()) is not None:
             sink_settings = load_sink_settings()
             resolved_url_service = UrlIngestionService(
-                repository=UrlRepository(owned_engine),
+                repository=UrlRepository(engine),
                 policy=resolved_policy,
                 query_settings=resolved_query_settings,
                 control=resolved_workflow_control,

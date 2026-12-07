@@ -19,6 +19,7 @@ from sqlalchemy.exc import IntegrityError
 
 from .deletion import DeletionSnapshot, owner_identity
 from .identity import document_id
+from hawki_backend.persistence.engine import lock_transaction
 from hawki_backend.persistence.datasets import (
     DatasetInactiveError,
     DatasetNotFoundError,
@@ -73,6 +74,17 @@ def _deletion_digest(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
+def _operation_by_key(tenant_id: str, idempotency_key: str) -> sa.Select:
+    return (
+        sa.select(ingest_text_operations)
+        .where(
+            ingest_text_operations.c.tenant_id == tenant_id,
+            ingest_text_operations.c.idempotency_key == idempotency_key,
+        )
+        .limit(1)
+    )
+
+
 class TextOperationRepository:
     """Read and mutate the Python-owned direct-text rows."""
 
@@ -82,14 +94,7 @@ class TextOperationRepository:
     def find(self, tenant_id: str, idempotency_key: str) -> dict[str, Any] | None:
         with self._engine.connect() as connection:
             row = (
-                connection.execute(
-                    sa.select(ingest_text_operations)
-                    .where(
-                        ingest_text_operations.c.tenant_id == tenant_id,
-                        ingest_text_operations.c.idempotency_key == idempotency_key,
-                    )
-                    .limit(1)
-                )
+                connection.execute(_operation_by_key(tenant_id, idempotency_key))
                 .mappings()
                 .first()
             )
@@ -157,7 +162,6 @@ class TextOperationRepository:
         """
         tenant_id = values["tenant_id"]
         idempotency_key = values["idempotency_key"]
-        inserted = False
         with self._engine.begin() as connection:
             # The dataset row is the admission fence: a claim cannot commit
             # once the dataset has been archived, and archive waits for every
@@ -165,12 +169,7 @@ class TextOperationRepository:
             lock_active_dataset(connection, tenant_id, values["dataset_id"])
             self._lock_source(connection, tenant_id, values["source_id"])
             existing = (
-                connection.execute(
-                    sa.select(ingest_text_operations).where(
-                        ingest_text_operations.c.tenant_id == tenant_id,
-                        ingest_text_operations.c.idempotency_key == idempotency_key,
-                    )
-                )
+                connection.execute(_operation_by_key(tenant_id, idempotency_key))
                 .mappings()
                 .first()
             )
@@ -229,25 +228,27 @@ class TextOperationRepository:
                 store_artifact()
             try:
                 with connection.begin_nested():
-                    connection.execute(ingest_text_operations.insert().values(**values))
-                inserted = True
+                    inserted = (
+                        connection.execute(
+                            ingest_text_operations.insert()
+                            .values(**values)
+                            .returning(ingest_text_operations)
+                        )
+                        .mappings()
+                        .one()
+                    )
             except IntegrityError:
                 pass
+            else:
+                return dict(inserted), True
             row = (
-                connection.execute(
-                    sa.select(ingest_text_operations)
-                    .where(
-                        ingest_text_operations.c.tenant_id == tenant_id,
-                        ingest_text_operations.c.idempotency_key == idempotency_key,
-                    )
-                    .limit(1)
-                )
+                connection.execute(_operation_by_key(tenant_id, idempotency_key))
                 .mappings()
                 .first()
             )
             if row is None:
                 raise SourceBusy() from None
-        return dict(row), inserted
+        return dict(row), False
 
     def record_dispatch(
         self,
@@ -335,40 +336,41 @@ class TextOperationRepository:
                 STATUS_DELETED,
             }
 
+            updated = None
             if (
                 not duplicate
                 and not ignored
                 and status in {STATUS_READY, STATUS_FAILED}
             ):
                 allowed = [STATUS_ACCEPTED, STATUS_STARTED, status]
-                connection.execute(
-                    ingest_text_operations.update()
-                    .where(
-                        ingest_text_operations.c.tenant_id == row["tenant_id"],
-                        ingest_text_operations.c.idempotency_key
-                        == row["idempotency_key"],
-                        ingest_text_operations.c.lifecycle_status.in_(allowed),
+                updated = (
+                    connection.execute(
+                        ingest_text_operations.update()
+                        .where(
+                            ingest_text_operations.c.tenant_id == row["tenant_id"],
+                            ingest_text_operations.c.idempotency_key
+                            == row["idempotency_key"],
+                            ingest_text_operations.c.lifecycle_status.in_(allowed),
+                        )
+                        .values(
+                            lifecycle_status=status,
+                            run_id=run_id or row["run_id"],
+                            updated_at=sa.func.now(),
+                        )
+                        .returning(ingest_text_operations)
                     )
-                    .values(
-                        lifecycle_status=status,
-                        run_id=run_id or row["run_id"],
-                        updated_at=sa.func.now(),
-                    )
+                    .mappings()
+                    .first()
                 )
 
-            updated = (
-                connection.execute(
-                    sa.select(ingest_text_operations)
-                    .where(
-                        ingest_text_operations.c.tenant_id == row["tenant_id"],
-                        ingest_text_operations.c.idempotency_key
-                        == row["idempotency_key"],
+            if updated is None:
+                updated = (
+                    connection.execute(
+                        _operation_by_key(row["tenant_id"], row["idempotency_key"])
                     )
-                    .limit(1)
+                    .mappings()
+                    .one()
                 )
-                .mappings()
-                .one()
-            )
         return dict(updated), duplicate, ignored
 
     def prepare_delete(
@@ -494,27 +496,20 @@ class TextOperationRepository:
                     )
                     .values(request_metadata=metadata)
                 )
-            connection.execute(
-                ingest_text_operations.update()
-                .where(
-                    ingest_text_operations.c.tenant_id == tenant_id,
-                    ingest_text_operations.c.idempotency_key == row["idempotency_key"],
-                )
-                .values(
-                    lifecycle_status=STATUS_DELETING,
-                    deletion_key=_deletion_digest(deletion_key),
-                    updated_at=sa.func.now(),
-                )
-            )
             updated = (
                 connection.execute(
-                    sa.select(ingest_text_operations)
+                    ingest_text_operations.update()
                     .where(
                         ingest_text_operations.c.tenant_id == tenant_id,
                         ingest_text_operations.c.idempotency_key
                         == row["idempotency_key"],
                     )
-                    .limit(1)
+                    .values(
+                        lifecycle_status=STATUS_DELETING,
+                        deletion_key=_deletion_digest(deletion_key),
+                        updated_at=sa.func.now(),
+                    )
+                    .returning(ingest_text_operations)
                 )
                 .mappings()
                 .one()
@@ -686,9 +681,7 @@ class TextOperationRepository:
                 "big",
                 signed=True,
             )
-            connection.execute(
-                sa.text("SELECT pg_advisory_xact_lock(:key)"), {"key": key}
-            )
+            lock_transaction(connection, key)
 
 
 __all__ = [

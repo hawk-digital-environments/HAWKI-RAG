@@ -35,6 +35,7 @@ from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 from hawki_backend.auth.models import AuthenticatedPrincipal
 from hawki_backend.authorization.errors import AuthorizationUnavailableError
 from hawki_backend.authorization.models import AuthorizationAction
+from hawki_backend.persistence.grants import grant_statement
 from hawki_backend.persistence.schema import (
     ACTIVE_STATUS,
     ARCHIVED_STATUS,
@@ -269,21 +270,9 @@ class DatasetStore:
                 )
                 created = inserted is not None
                 if inserted is None:
-                    existing = (
-                        connection.execute(
-                            select(*_DATASET_COLUMNS)
-                            .where(
-                                datasets.c.tenant_id == tenant_id,
-                                datasets.c.dataset_id == dataset_id,
-                            )
-                            .with_for_update()
-                        )
-                        .mappings()
-                        .first()
-                    )
-                    if existing is None:
+                    record = _locked_dataset(connection, tenant_id, dataset_id)
+                    if record is None:
                         raise DatasetStoreUnavailableError()
-                    record = _record(existing)
                     if record.status == DELETED_STATUS:
                         raise DatasetTombstoneError()
                     if record.status != ACTIVE_STATUS:
@@ -324,37 +313,12 @@ class DatasetStore:
         stamped = _utc(now)
         try:
             with self._engine.begin() as connection:
-                row = (
-                    connection.execute(
-                        select(*_DATASET_COLUMNS)
-                        .where(
-                            datasets.c.tenant_id == tenant_id,
-                            datasets.c.dataset_id == dataset_id,
-                        )
-                        .with_for_update()
-                    )
-                    .mappings()
-                    .first()
-                )
-                if row is None:
+                record = _locked_dataset(connection, tenant_id, dataset_id)
+                if record is None:
                     return None
-                record = _record(row)
                 if record.status == DELETED_STATUS:
                     return record
-                updated = (
-                    connection.execute(
-                        datasets.update()
-                        .where(
-                            datasets.c.tenant_id == tenant_id,
-                            datasets.c.dataset_id == dataset_id,
-                        )
-                        .values(status=ARCHIVED_STATUS, updated_at=stamped)
-                        .returning(*_DATASET_COLUMNS)
-                    )
-                    .mappings()
-                    .first()
-                )
-                return _record(updated) if updated is not None else record
+                return _set_dataset_status(connection, record, ARCHIVED_STATUS, stamped)
         except _STORE_ERRORS as error:
             _log_unavailable(error)
             raise DatasetStoreUnavailableError() from None
@@ -371,45 +335,14 @@ class DatasetStore:
         stamped = _utc(now)
         try:
             with self._engine.begin() as connection:
-                row = (
-                    connection.execute(
-                        select(*_DATASET_COLUMNS)
-                        .where(
-                            datasets.c.tenant_id == tenant_id,
-                            datasets.c.dataset_id == dataset_id,
-                        )
-                        .with_for_update()
-                    )
-                    .mappings()
-                    .first()
-                )
-                if row is None:
+                record = _locked_dataset(connection, tenant_id, dataset_id)
+                if record is None:
                     return None
-                record = _record(row)
                 if record.status == DELETED_STATUS:
                     return record
                 if record.status != ARCHIVED_STATUS:
                     raise DatasetInactiveError()
-                updated = (
-                    connection.execute(
-                        datasets.update()
-                        .where(
-                            datasets.c.tenant_id == tenant_id,
-                            datasets.c.dataset_id == dataset_id,
-                        )
-                        .values(
-                            status=DELETED_STATUS,
-                            deleted_at=stamped,
-                            updated_at=stamped,
-                        )
-                        .returning(*_DATASET_COLUMNS)
-                    )
-                    .mappings()
-                    .first()
-                )
-                return _record(updated) if updated is not None else record
-        except DatasetInactiveError:
-            raise
+                return _set_dataset_status(connection, record, DELETED_STATUS, stamped)
         except _STORE_ERRORS as error:
             _log_unavailable(error)
             raise DatasetStoreUnavailableError() from None
@@ -442,24 +375,13 @@ class DatasetStore:
                 # finalization take the same lock, so a grant can never be
                 # written after the dataset became inactive.
                 lock_active_dataset(connection, tenant_id, dataset_id)
-                connection.execute(
-                    pg_insert(dataset_grants)
-                    .values(
-                        tenant_id=tenant_id,
-                        dataset_id=dataset_id,
-                        principal_type=principal_type,
-                        principal_id=principal_id,
-                        permission=permission,
-                    )
-                    .on_conflict_do_nothing(
-                        index_elements=[
-                            dataset_grants.c.tenant_id,
-                            dataset_grants.c.dataset_id,
-                            dataset_grants.c.principal_type,
-                            dataset_grants.c.principal_id,
-                            dataset_grants.c.permission,
-                        ]
-                    )
+                _insert_grant(
+                    connection,
+                    tenant_id,
+                    dataset_id,
+                    principal_type,
+                    principal_id,
+                    permission,
                 )
         except _STORE_ERRORS as error:
             _log_unavailable(error)
@@ -473,25 +395,7 @@ class DatasetStore:
     ) -> bool:
         """Return whether one exact grant exists on an active dataset."""
 
-        statement = (
-            select(sa.literal_column("1"))
-            .select_from(
-                dataset_grants.join(
-                    datasets,
-                    (datasets.c.tenant_id == dataset_grants.c.tenant_id)
-                    & (datasets.c.dataset_id == dataset_grants.c.dataset_id),
-                )
-            )
-            .where(
-                dataset_grants.c.tenant_id == principal.tenant_id,
-                dataset_grants.c.principal_type == principal.kind.value,
-                dataset_grants.c.principal_id == principal.principal_id,
-                dataset_grants.c.dataset_id == dataset_id,
-                dataset_grants.c.permission == action.value,
-                datasets.c.status == ACTIVE_STATUS,
-            )
-            .limit(1)
-        )
+        statement = grant_statement(principal, dataset_id, action)
         try:
             with self._engine.connect() as connection:
                 return connection.execute(statement).first() is not None
@@ -545,35 +449,31 @@ class DatasetStore:
         from hawki_backend.text_ingestion.schema import ingest_text_operations
         from hawki_backend.url_ingestion.schema import sources
 
-        statements = {
-            "managed_documents": select(sa.func.count())
-            .select_from(documents)
-            .where(
-                documents.c.tenant_id == tenant_id,
-                documents.c.dataset_id == dataset_id,
-                documents.c.status != "deleted",
-            ),
-            "text_ingestions": select(sa.func.count())
-            .select_from(ingest_text_operations)
-            .where(
-                ingest_text_operations.c.tenant_id == tenant_id,
-                ingest_text_operations.c.dataset_id == dataset_id,
-                ingest_text_operations.c.lifecycle_status != "deleted",
-            ),
-            "url_sources": select(sa.func.count())
-            .select_from(sources)
-            .where(
-                sources.c.tenant_id == tenant_id,
-                sources.c.dataset_id == dataset_id,
-                sources.c.status != "deleted",
-            ),
-        }
+        # One statement sees all three counts in the same PostgreSQL snapshot.
+        counts = select(
+            *(
+                select(sa.func.count())
+                .where(
+                    table.c.tenant_id == tenant_id,
+                    table.c.dataset_id == dataset_id,
+                    status != "deleted",
+                )
+                .scalar_subquery()
+                .label(name)
+                for name, table, status in (
+                    ("managed_documents", documents, documents.c.status),
+                    (
+                        "text_ingestions",
+                        ingest_text_operations,
+                        ingest_text_operations.c.lifecycle_status,
+                    ),
+                    ("url_sources", sources, sources.c.status),
+                )
+            )
+        )
         try:
             with self._engine.connect() as connection:
-                return {
-                    name: int(connection.execute(statement).scalar_one())
-                    for name, statement in statements.items()
-                }
+                return dict(connection.execute(counts).mappings().one())
         except _STORE_ERRORS as error:
             _log_unavailable(error)
             raise DatasetStoreUnavailableError() from None
@@ -643,27 +543,14 @@ class DatasetStore:
                     .where(dataset_grant_tokens.c.token_hash == token_hash)
                     .values(consumed_at=stamped, updated_at=stamped)
                 )
-                connection.execute(
-                    pg_insert(dataset_grants)
-                    .values(
-                        tenant_id=tenant_id,
-                        dataset_id=dataset_id,
-                        principal_type=principal_type,
-                        principal_id=principal_id,
-                        permission=AuthorizationAction.INGEST.value,
-                    )
-                    .on_conflict_do_nothing(
-                        index_elements=[
-                            dataset_grants.c.tenant_id,
-                            dataset_grants.c.dataset_id,
-                            dataset_grants.c.principal_type,
-                            dataset_grants.c.principal_id,
-                            dataset_grants.c.permission,
-                        ]
-                    )
+                _insert_grant(
+                    connection,
+                    tenant_id,
+                    dataset_id,
+                    principal_type,
+                    principal_id,
+                    AuthorizationAction.INGEST.value,
                 )
-        except GrantTokenInvalidError:
-            raise
         except _STORE_ERRORS as error:
             _log_unavailable(error)
             raise DatasetStoreUnavailableError() from None
@@ -692,28 +579,25 @@ def lock_active_dataset(
         DatasetInactiveError: When the dataset is archived or tombstoned.
     """
 
-    statement = (
-        select(*_DATASET_COLUMNS)
-        .where(
-            datasets.c.tenant_id == sa.bindparam("tenant_id", value=tenant_id),
-            datasets.c.dataset_id == sa.bindparam("dataset_id", value=dataset_id),
-        )
-        .with_for_update()
-    )
-    row = connection.execute(statement).mappings().first()
-    if row is None:
-        raise DatasetNotFoundError()
-    record = _record(row)
+    record = lock_dataset_for_cleanup(connection, tenant_id, dataset_id)
     if record.status != ACTIVE_STATUS:
         raise DatasetInactiveError()
-    if not allow_graph_clear:
-        # Extend the existing admission fence with the existing durable
-        # operation ledger. A lost Neo4j acknowledgement must survive the
-        # PostgreSQL transaction and keep later admissions closed.
-        from hawki_backend.workflow_control.schema import operations
+    if not allow_graph_clear and has_pending_graph_clear(
+        connection, tenant_id, dataset_id
+    ):
+        raise DatasetInactiveError()
+    return record
 
-        pending = connection.execute(
-            sa.select(operations.c.operation_id)
+
+def has_pending_graph_clear(
+    connection: Connection, tenant_id: str, dataset_id: str
+) -> bool:
+    """Check the durable fence while the caller holds the dataset row lock."""
+    from hawki_backend.workflow_control.schema import operations
+
+    return (
+        connection.execute(
+            select(operations.c.operation_id)
             .where(
                 operations.c.action == "graph_clear",
                 operations.c.status.in_(["dispatching", "uncertain"]),
@@ -722,9 +606,8 @@ def lock_active_dataset(
             )
             .limit(1)
         ).first()
-        if pending:
-            raise DatasetInactiveError()
-    return record
+        is not None
+    )
 
 
 def lock_dataset_for_cleanup(
@@ -738,6 +621,15 @@ def lock_dataset_for_cleanup(
     tombstoned row is returned unchanged so cleanup can finish idempotently.
     """
 
+    record = _locked_dataset(connection, tenant_id, dataset_id)
+    if record is None:
+        raise DatasetNotFoundError()
+    return record
+
+
+def _locked_dataset(
+    connection: Connection, tenant_id: str, dataset_id: str
+) -> DatasetRecord | None:
     statement = (
         select(*_DATASET_COLUMNS)
         .where(
@@ -747,9 +639,29 @@ def lock_dataset_for_cleanup(
         .with_for_update()
     )
     row = connection.execute(statement).mappings().first()
-    if row is None:
-        raise DatasetNotFoundError()
-    return _record(row)
+    return _record(row) if row is not None else None
+
+
+def _set_dataset_status(
+    connection: Connection, record: DatasetRecord, status: str, stamped: datetime
+) -> DatasetRecord:
+    fields = {"status": status, "updated_at": stamped}
+    if status == DELETED_STATUS:
+        fields["deleted_at"] = stamped
+    row = (
+        connection.execute(
+            datasets.update()
+            .where(
+                datasets.c.tenant_id == record.tenant_id,
+                datasets.c.dataset_id == record.dataset_id,
+            )
+            .values(**fields)
+            .returning(*_DATASET_COLUMNS)
+        )
+        .mappings()
+        .first()
+    )
+    return _record(row) if row is not None else record
 
 
 class DatabaseDatasetScopeRegistry:
@@ -798,6 +710,27 @@ def _record(row: Mapping[str, object]) -> DatasetRecord:
         deleted_at=row["deleted_at"] if row["deleted_at"] is not None else None,
         created_at=row["created_at"],
         updated_at=row["updated_at"],
+    )
+
+
+def _insert_grant(
+    connection: Connection,
+    tenant_id: str,
+    dataset_id: str,
+    principal_type: str,
+    principal_id: str,
+    permission: str,
+) -> None:
+    connection.execute(
+        pg_insert(dataset_grants)
+        .values(
+            tenant_id=tenant_id,
+            dataset_id=dataset_id,
+            principal_type=principal_type,
+            principal_id=principal_id,
+            permission=permission,
+        )
+        .on_conflict_do_nothing(index_elements=list(dataset_grants.primary_key.columns))
     )
 
 

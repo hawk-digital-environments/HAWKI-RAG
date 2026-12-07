@@ -28,7 +28,12 @@ from hawki_backend.persistence.datasets import (
     lock_active_dataset,
     lock_dataset_for_cleanup,
 )
-from hawki_backend.workflow_control.schema import operations
+from hawki_backend.persistence.engine import (
+    locked_row,
+    lock_transaction,
+    try_session_lock,
+)
+from hawki_backend.workflow_control.repository import source_workflow_operation
 from hawki_rag_contracts.pipeline.identity import document_id
 
 from .input import ManagedError, digest
@@ -40,19 +45,7 @@ def _lock_key(value: str) -> int:
 
 
 def lock(connection: Connection, value: str) -> None:
-    if connection.dialect.name == "postgresql":
-        connection.execute(
-            sa.text("SELECT pg_advisory_xact_lock(:key)"), {"key": _lock_key(value)}
-        )
-
-
-def one(connection: Connection, table: sa.Table, *conditions: Any) -> dict | None:
-    row = (
-        connection.execute(sa.select(table).where(*conditions).with_for_update())
-        .mappings()
-        .first()
-    )
-    return dict(row) if row else None
+    lock_transaction(connection, _lock_key(value))
 
 
 class ManagedRepository:
@@ -115,7 +108,6 @@ class ManagedRepository:
             for row in rows:
                 yield dict(row)
 
-
     def list_blocking_documents(self, tenant: str, dataset_id: str) -> list[dict]:
         """Return undeleted documents of one dataset for internal cleanup."""
 
@@ -175,7 +167,9 @@ class ManagedRepository:
     def save_receipt(self, mutation_id: str, status: int, payload: dict) -> None:
         with self.engine.begin() as connection:
             lock(connection, "managed-receipt:" + mutation_id)
-            row = one(connection, mutations, mutations.c.mutation_id == mutation_id)
+            row = locked_row(
+                connection, mutations, mutations.c.mutation_id == mutation_id
+            )
             if row["receipt"] is None or "payload" not in row["receipt"]:
                 connection.execute(
                     mutations.update()
@@ -206,7 +200,7 @@ class ManagedRepository:
                         connection, values["tenant_id"], dataset_id
                     )
             lock(connection, "managed-key:" + values["mutation_id"])
-            existing = one(
+            existing = locked_row(
                 connection, mutations, mutations.c.mutation_id == values["mutation_id"]
             )
             if existing:
@@ -218,7 +212,7 @@ class ManagedRepository:
                 return existing
             doc_id = values["managed_document_id"]
             lock(connection, "managed-document:" + doc_id)
-            doc = one(
+            doc = locked_row(
                 connection,
                 documents,
                 documents.c.managed_document_id == doc_id,
@@ -256,7 +250,7 @@ class ManagedRepository:
                     409, "Managed revision changed; reload before retrying."
                 )
             if doc.get("mutation_id"):
-                active = one(
+                active = locked_row(
                     connection, mutations, mutations.c.mutation_id == doc["mutation_id"]
                 )
                 if (
@@ -365,7 +359,7 @@ class ManagedRepository:
                 )
             connection.execute(mutations.insert().values(**values))
             return dict(
-                one(
+                locked_row(
                     connection,
                     mutations,
                     mutations.c.mutation_id == values["mutation_id"],
@@ -374,7 +368,9 @@ class ManagedRepository:
 
     def mark_artifact_published(self, mutation_id: str) -> None:
         with self.engine.begin() as connection:
-            row = one(connection, mutations, mutations.c.mutation_id == mutation_id)
+            row = locked_row(
+                connection, mutations, mutations.c.mutation_id == mutation_id
+            )
             request = copy.deepcopy(row["request"])
             request["artifact"]["state"] = "published"
             connection.execute(
@@ -410,7 +406,9 @@ class ManagedRepository:
     ) -> tuple[dict, list[dict]]:
         doc_id = mutation["managed_document_id"]
         lock(connection, "managed-document:" + doc_id)
-        doc = one(connection, documents, documents.c.managed_document_id == doc_id)
+        doc = locked_row(
+            connection, documents, documents.c.managed_document_id == doc_id
+        )
         if (
             doc is None
             or doc["generation"] != mutation["expected_generation"]
@@ -425,7 +423,7 @@ class ManagedRepository:
             )
         owners = []
         for entry in mutation["cleanup_snapshot"]:
-            owner = one(
+            owner = locked_row(
                 connection, revisions, revisions.c.revision_id == entry["revision_id"]
             )
             if (
@@ -457,30 +455,11 @@ class ManagedRepository:
 
     @contextmanager
     def cleanup_owner(self, mutation: dict) -> Iterator[None]:
-        connection = self.engine.connect()
         key = _lock_key("managed-cleanup:" + mutation["managed_document_id"])
-        acquired = False
-        try:
-            if connection.dialect.name == "postgresql":
-                acquired = connection.execute(
-                    sa.text("SELECT pg_try_advisory_lock(:key)"), {"key": key}
-                ).scalar_one()
-                connection.commit()
-                if not acquired:
-                    raise ManagedError(202, "Managed cleanup is already pending.")
+        with try_session_lock(self.engine, key) as acquired:
+            if not acquired:
+                raise ManagedError(202, "Managed cleanup is already pending.")
             yield
-        finally:
-            try:
-                if acquired:
-                    connection.execute(
-                        sa.text("SELECT pg_advisory_unlock(:key)"), {"key": key}
-                    )
-                    connection.commit()
-            except BaseException:
-                connection.invalidate()
-                raise
-            finally:
-                connection.close()
 
     def cleanup_snapshot(self, mutation: dict, *, drained: bool = True) -> list[dict]:
         with self.engine.begin() as connection:
@@ -522,7 +501,7 @@ class ManagedRepository:
     def prepare_successor(self, mutation: dict) -> dict:
         with self.engine.begin() as connection:
             doc, owners = self._check(connection, mutation, drained=True)
-            latest = one(
+            latest = locked_row(
                 connection,
                 mutations,
                 mutations.c.mutation_id == mutation["mutation_id"],
@@ -571,7 +550,7 @@ class ManagedRepository:
                 .values(**fields)
             )
             return dict(
-                one(
+                locked_row(
                     connection,
                     mutations,
                     mutations.c.mutation_id == mutation["mutation_id"],
@@ -581,7 +560,7 @@ class ManagedRepository:
     def record_dispatch(self, mutation: dict, run_id: str) -> None:
         with self.engine.begin() as connection:
             lock(connection, "managed-document:" + mutation["managed_document_id"])
-            revision = one(
+            revision = locked_row(
                 connection,
                 revisions,
                 revisions.c.revision_id == mutation["revision_id"],
@@ -625,18 +604,11 @@ class ManagedRepository:
                 sa.select(revisions).where(revisions.c.workflow_id == workflow_id)
             ).mappings()
         )
-        operations_rows = list(
-            connection.execute(
-                sa.select(operations).where(
-                    operations.c.workflow_id == workflow_id,
-                    operations.c.action == "source",
-                )
-            ).mappings()
-        )
-        if len(candidates) != 1 or len(operations_rows) != 1:
+        control = source_workflow_operation(connection, workflow_id)
+        if len(candidates) != 1 or control is None:
             raise ManagedError(409, "Managed workflow ownership is unavailable.")
         revision = dict(candidates[0])
-        wire = operations_rows[0]["payload"]["workflow_input"]
+        wire = control["payload"]["workflow_input"]
         if (
             not wire.get("managed_document_id")
             or wire["managed_document_id"] != revision["managed_document_id"]
@@ -667,17 +639,19 @@ class ManagedRepository:
                         409, "Dataset writer admission is closed."
                     ) from None
             lock(connection, "managed-document:" + revision["managed_document_id"])
-            revision = one(
+            revision = locked_row(
                 connection,
                 revisions,
                 revisions.c.revision_id == revision["revision_id"],
             )
-            previous = one(connection, events, events.c.event_id == event.event_id)
+            previous = locked_row(
+                connection, events, events.c.event_id == event.event_id
+            )
             if previous and previous["payload_hash"] != payload_hash:
                 raise ManagedError(
                     409, "Worker event id was reused with a different payload."
                 )
-            doc = one(
+            doc = locked_row(
                 connection,
                 documents,
                 documents.c.managed_document_id == revision["managed_document_id"],
@@ -729,7 +703,9 @@ class ManagedRepository:
     def complete(self, event: Any, payload_hash: str, status: str) -> dict:
         with self.engine.begin() as connection:
             lock(connection, "managed-event:" + event.event_id)
-            previous = one(connection, events, events.c.event_id == event.event_id)
+            previous = locked_row(
+                connection, events, events.c.event_id == event.event_id
+            )
             if previous:
                 if previous["payload_hash"] != payload_hash:
                     raise ManagedError(
@@ -738,7 +714,7 @@ class ManagedRepository:
                 return previous["receipt"] | {"duplicate": True}
             revision = self.owner(connection, event.workflow_id)
             lock(connection, "managed-document:" + revision["managed_document_id"])
-            revision = one(
+            revision = locked_row(
                 connection,
                 revisions,
                 revisions.c.revision_id == revision["revision_id"],
@@ -752,7 +728,7 @@ class ManagedRepository:
                 raise ManagedError(
                     409, "Managed event identity differs from the expected revision."
                 )
-            doc = one(
+            doc = locked_row(
                 connection,
                 documents,
                 documents.c.managed_document_id == revision["managed_document_id"],
@@ -812,7 +788,7 @@ class ManagedRepository:
                     )
                 )
                 if status == "ready":
-                    mutation = one(
+                    mutation = locked_row(
                         connection,
                         mutations,
                         mutations.c.mutation_id == revision["mutation_id"],

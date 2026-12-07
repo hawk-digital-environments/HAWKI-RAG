@@ -12,7 +12,10 @@ import sqlalchemy as sa
 from fastapi import HTTPException
 from sqlalchemy.engine import Engine
 
-from hawki_backend.persistence.datasets import lock_active_dataset
+from hawki_backend.persistence.datasets import (
+    has_pending_graph_clear,
+    lock_active_dataset,
+)
 from hawki_backend.managed_documents.schema import revisions
 from hawki_backend.text_ingestion.schema import ingest_text_operations
 from hawki_backend.text_ingestion.writers import writers_released
@@ -32,15 +35,7 @@ def prepare_clear(engine: Engine, tenant: str, dataset: str) -> tuple[str, str]:
         )
         if not record.graph_enabled or not record.neo4j_namespace:
             raise HTTPException(409, "dataset_graph_disabled")
-        pending = connection.execute(
-            sa.select(operations).where(
-                operations.c.action == "graph_clear",
-                operations.c.status.in_(["dispatching", "uncertain"]),
-                operations.c.payload["tenant_id"].as_string() == tenant,
-                operations.c.payload["dataset_id"].as_string() == dataset,
-            )
-        ).first()
-        if pending:
+        if has_pending_graph_clear(connection, tenant, dataset):
             raise HTTPException(409, "graph_clear_reconciliation_required")
         for table, state_column, wire_column, status_column, inactive in (
             (
