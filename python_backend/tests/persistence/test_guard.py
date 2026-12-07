@@ -22,9 +22,7 @@ def test_an_unmarked_test_database_is_refused() -> None:
 
 
 def test_a_marked_application_database_is_refused() -> None:
-    assert not is_disposable_database(
-        _APPLICATION_DSN, {"RAG_BACKEND_DB_TESTING": "1"}
-    )
+    assert not is_disposable_database(_APPLICATION_DSN, {"RAG_BACKEND_DB_TESTING": "1"})
 
 
 def test_the_marking_must_be_exactly_one() -> None:

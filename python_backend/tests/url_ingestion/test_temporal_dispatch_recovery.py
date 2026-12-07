@@ -58,9 +58,7 @@ def live(pg):
         pytest.skip("Set RAG_EPOCH11_TEMPORAL_ADDRESS for real Temporal validation")
     settings = WorkflowControlSettings(
         temporal_address=address,
-        temporal_namespace=os.environ.get(
-            "RAG_EPOCH11_TEMPORAL_NAMESPACE", "default"
-        ),
+        temporal_namespace=os.environ.get("RAG_EPOCH11_TEMPORAL_NAMESPACE", "default"),
         workflow_type="Epoch11DispatchRecoveryProbe",
         workflow_task_queue="epoch11-dispatch-test-" + uuid.uuid4().hex,
     )

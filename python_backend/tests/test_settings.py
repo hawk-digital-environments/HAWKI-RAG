@@ -100,9 +100,7 @@ def test_an_unknown_auth_variable_fails() -> None:
 
 def test_a_plain_http_jwks_url_is_rejected() -> None:
     with pytest.raises(AuthConfigurationError):
-        load_auth_settings(
-            _env(RAG_BACKEND_AUTH_JWKS_URL="http://issuer.example/jwks")
-        )
+        load_auth_settings(_env(RAG_BACKEND_AUTH_JWKS_URL="http://issuer.example/jwks"))
 
 
 @pytest.mark.parametrize(
@@ -140,9 +138,7 @@ def test_an_allowed_algorithm_is_accepted(algorithm: str) -> None:
 
 
 def test_several_allowed_algorithms_are_accepted() -> None:
-    settings = load_auth_settings(
-        _env(RAG_BACKEND_AUTH_ALGORITHMS="RS256,ES256,PS256")
-    )
+    settings = load_auth_settings(_env(RAG_BACKEND_AUTH_ALGORITHMS="RS256,ES256,PS256"))
 
     assert settings is not None
     assert settings.algorithms == ("RS256", "ES256", "PS256")
@@ -298,9 +294,7 @@ def test_an_excessive_max_token_ttl_is_rejected() -> None:
 
 
 def test_the_maximum_allowed_token_ttl_is_accepted() -> None:
-    settings = load_auth_settings(
-        _env(RAG_BACKEND_AUTH_MAX_TOKEN_TTL_SECONDS="86400")
-    )
+    settings = load_auth_settings(_env(RAG_BACKEND_AUTH_MAX_TOKEN_TTL_SECONDS="86400"))
 
     assert settings is not None
     assert settings.max_token_ttl_seconds == 86400
