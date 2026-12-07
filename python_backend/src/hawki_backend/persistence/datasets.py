@@ -18,7 +18,6 @@ grant in one transaction, so exactly one concurrent redeemer wins.
 from __future__ import annotations
 
 import hashlib
-import logging
 import re
 import secrets
 from collections.abc import Mapping
@@ -35,6 +34,7 @@ from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 from hawki_backend.auth.models import AuthenticatedPrincipal
 from hawki_backend.authorization.errors import AuthorizationUnavailableError
 from hawki_backend.authorization.models import AuthorizationAction
+from hawki_backend.persistence.engine import log_unavailable
 from hawki_backend.persistence.grants import grant_statement
 from hawki_backend.persistence.schema import (
     ACTIVE_STATUS,
@@ -45,8 +45,6 @@ from hawki_backend.persistence.schema import (
     datasets,
 )
 from hawki_backend.query.settings import DatasetScope
-
-_logger = logging.getLogger(__name__)
 
 TOKEN_PREFIX = "dgt_"
 TOKEN_TTL = timedelta(hours=24)
@@ -169,7 +167,7 @@ class DatasetStore:
             with self._engine.connect() as connection:
                 row = connection.execute(statement).mappings().first()
         except _STORE_ERRORS as error:
-            _log_unavailable(error)
+            log_unavailable(error, "dataset")
             raise DatasetStoreUnavailableError() from None
         return _record(row) if row is not None else None
 
@@ -186,7 +184,7 @@ class DatasetStore:
             with self._engine.connect() as connection:
                 rows = connection.execute(statement).mappings().all()
         except _STORE_ERRORS as error:
-            _log_unavailable(error)
+            log_unavailable(error, "dataset")
             raise DatasetStoreUnavailableError() from None
         return [_record(row) for row in rows]
 
@@ -206,7 +204,7 @@ class DatasetStore:
             with self._engine.connect() as connection:
                 rows = connection.execute(statement).mappings().all()
         except _STORE_ERRORS as error:
-            _log_unavailable(error)
+            log_unavailable(error, "dataset")
             raise DatasetStoreUnavailableError() from None
         return [_record(row) for row in rows]
 
@@ -298,7 +296,7 @@ class DatasetStore:
             # echo the conflicting value or the driver message.
             raise DatasetConflictError(dataset_id, "physical_scope") from None
         except _STORE_ERRORS as error:
-            _log_unavailable(error)
+            log_unavailable(error, "dataset")
             raise DatasetStoreUnavailableError() from None
 
     def archive(
@@ -320,7 +318,7 @@ class DatasetStore:
                     return record
                 return _set_dataset_status(connection, record, ARCHIVED_STATUS, stamped)
         except _STORE_ERRORS as error:
-            _log_unavailable(error)
+            log_unavailable(error, "dataset")
             raise DatasetStoreUnavailableError() from None
 
     def finalize_deletion(
@@ -344,7 +342,7 @@ class DatasetStore:
                     raise DatasetInactiveError()
                 return _set_dataset_status(connection, record, DELETED_STATUS, stamped)
         except _STORE_ERRORS as error:
-            _log_unavailable(error)
+            log_unavailable(error, "dataset")
             raise DatasetStoreUnavailableError() from None
 
     def resolve_scope(
@@ -384,7 +382,7 @@ class DatasetStore:
                     permission,
                 )
         except _STORE_ERRORS as error:
-            _log_unavailable(error)
+            log_unavailable(error, "dataset")
             raise DatasetStoreUnavailableError() from None
 
     def has_grant(
@@ -400,7 +398,7 @@ class DatasetStore:
             with self._engine.connect() as connection:
                 return connection.execute(statement).first() is not None
         except _STORE_ERRORS as error:
-            _log_unavailable(error)
+            log_unavailable(error, "dataset")
             raise DatasetStoreUnavailableError() from None
 
     def list_query_datasets(
@@ -434,7 +432,7 @@ class DatasetStore:
             with self._engine.connect() as connection:
                 rows = connection.execute(statement).mappings().all()
         except _STORE_ERRORS as error:
-            _log_unavailable(error)
+            log_unavailable(error, "dataset")
             raise DatasetStoreUnavailableError() from None
         return [_record(row) for row in rows]
 
@@ -475,7 +473,7 @@ class DatasetStore:
             with self._engine.connect() as connection:
                 return dict(connection.execute(counts).mappings().one())
         except _STORE_ERRORS as error:
-            _log_unavailable(error)
+            log_unavailable(error, "dataset")
             raise DatasetStoreUnavailableError() from None
 
     def issue_grant_token(
@@ -492,7 +490,7 @@ class DatasetStore:
             with self._engine.begin() as connection:
                 plaintext = _insert_token(connection, tenant_id, dataset_id, stamped)
         except _STORE_ERRORS as error:
-            _log_unavailable(error)
+            log_unavailable(error, "dataset")
             raise DatasetStoreUnavailableError() from None
         return plaintext, stamped + TOKEN_TTL
 
@@ -552,7 +550,7 @@ class DatasetStore:
                     AuthorizationAction.INGEST.value,
                 )
         except _STORE_ERRORS as error:
-            _log_unavailable(error)
+            log_unavailable(error, "dataset")
             raise DatasetStoreUnavailableError() from None
 
 
@@ -592,15 +590,23 @@ def lock_active_dataset(
 def has_pending_graph_clear(
     connection: Connection, tenant_id: str, dataset_id: str
 ) -> bool:
-    """Check the durable fence while the caller holds the dataset row lock."""
-    from hawki_backend.workflow_control.schema import operations
+    """Check the durable graph-clear fence while the caller holds the dataset row lock.
+
+    The fence extends the admission lock with the durable operation ledger. A
+    lost Neo4j acknowledgement must survive the PostgreSQL transaction and
+    keep later admissions closed.
+    """
+    from hawki_backend.workflow_control.schema import (
+        UNCONFIRMED_STATUSES,
+        operations,
+    )
 
     return (
         connection.execute(
             select(operations.c.operation_id)
             .where(
                 operations.c.action == "graph_clear",
-                operations.c.status.in_(["dispatching", "uncertain"]),
+                operations.c.status.in_(UNCONFIRMED_STATUSES),
                 operations.c.payload["tenant_id"].as_string() == tenant_id,
                 operations.c.payload["dataset_id"].as_string() == dataset_id,
             )
@@ -766,19 +772,6 @@ def _utc(value: datetime | None) -> datetime:
     if value.tzinfo is None or value.utcoffset() is None:
         raise ValueError("now must be timezone-aware")
     return value.astimezone(timezone.utc)
-
-
-def _log_unavailable(error: Exception) -> None:
-    """Record the failure class without the driver's message."""
-
-    original = getattr(error, "orig", None)
-    _logger.error(
-        "the dataset store could not be reached",
-        extra={
-            "error_type": type(original).__name__ if original else type(error).__name__,
-            "sqlstate": getattr(original, "sqlstate", None),
-        },
-    )
 
 
 __all__ = [

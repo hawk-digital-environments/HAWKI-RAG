@@ -12,12 +12,12 @@ from typing import TYPE_CHECKING
 import sqlalchemy as sa
 
 from hawki_backend.auth.models import AuthenticatedPrincipal, PrincipalKind
-from hawki_backend.persistence.engine import locked_row
 from hawki_backend.persistence.datasets import (
     lock_active_dataset,
     DatasetInactiveError,
     DatasetNotFoundError,
 )
+from hawki_backend.persistence.locks import locked_row
 
 from .errors import UrlIngestionError
 from .repository import require_grant

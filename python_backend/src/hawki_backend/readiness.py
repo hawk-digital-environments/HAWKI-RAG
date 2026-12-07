@@ -485,7 +485,7 @@ def _required_qdrant_collections(connection: sa.Connection) -> set[str]:
     )
     rows = connection.execute(
         sa.select(datasets.c.qdrant_collection, history.label("has_ingestion")).where(
-            datasets.c.status == "active"
+            datasets.c.status == ACTIVE_STATUS
         )
     )
     required = set()

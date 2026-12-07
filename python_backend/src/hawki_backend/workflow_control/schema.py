@@ -32,12 +32,16 @@ operations = sa.Table(
     ),
 )
 
+# A dispatch in either of these states still owes an acknowledgement. The
+# partial index below and every admission fence read the same set.
+UNCONFIRMED_STATUSES = ("dispatching", "uncertain")
+
 # Different jobs can share a stable workflow ID. Block another dispatch while
 # an earlier RPC for that ID can still arrive, across processes and replicas.
 sa.Index(
     "uq_workflow_operations_unconfirmed_workflow",
     operations.c.workflow_id,
     unique=True,
-    postgresql_where=operations.c.status.in_(["dispatching", "uncertain"]),
-    sqlite_where=operations.c.status.in_(["dispatching", "uncertain"]),
+    postgresql_where=operations.c.status.in_(UNCONFIRMED_STATUSES),
+    sqlite_where=operations.c.status.in_(UNCONFIRMED_STATUSES),
 )

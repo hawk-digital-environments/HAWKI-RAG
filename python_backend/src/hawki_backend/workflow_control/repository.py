@@ -6,9 +6,11 @@ from typing import Literal
 
 import sqlalchemy as sa
 from sqlalchemy.engine import Connection, Engine, RowMapping
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, NoResultFound
 
-from .schema import operations
+from hawki_backend.persistence.locks import locked_row
+
+from .schema import UNCONFIRMED_STATUSES, operations
 
 
 def source_workflow_operation(
@@ -133,15 +135,15 @@ class OperationRepository:
             with self.engine.begin() as connection:
                 fields = {"status": "dispatching", "updated_at": sa.func.now()}
                 if url_dispatch_protocol is not None:
-                    row = (
-                        connection.execute(
-                            sa.select(operations)
-                            .where(operations.c.operation_id == operation_id)
-                            .with_for_update()
-                        )
-                        .mappings()
-                        .one()
+                    # prepare() committed this row and nothing deletes it, so
+                    # its absence is a broken invariant rather than a lost claim.
+                    row = locked_row(
+                        connection,
+                        operations,
+                        operations.c.operation_id == operation_id,
                     )
+                    if row is None:
+                        raise NoResultFound("prepared operation lost before its lock")
                     if row["status"] != "prepared":
                         return False
                     # Internal dispatch capability, committed BEFORE any RPC.
@@ -170,7 +172,7 @@ class OperationRepository:
                     sa.select(operations.c.operation_id)
                     .where(
                         operations.c.workflow_id == workflow_id,
-                        operations.c.status.in_(["dispatching", "uncertain"]),
+                        operations.c.status.in_(UNCONFIRMED_STATUSES),
                     )
                     .limit(1)
                 ).first()
@@ -186,7 +188,7 @@ class OperationRepository:
                         operations.c.workflow_id, operations.c.operation_id
                     ).where(
                         operations.c.action.in_(["source", "text"]),
-                        operations.c.status.in_(["dispatching", "uncertain"]),
+                        operations.c.status.in_(UNCONFIRMED_STATUSES),
                         operations.c.payload["workflow_input"]["job_id"].as_string()
                         == job_id,
                     )
@@ -207,15 +209,11 @@ class OperationRepository:
     def reject_url_ownership(self, operation_id: str) -> None:
         """Retain a collision even after the foreign Temporal history expires."""
         with self.engine.begin() as connection:
-            row = (
-                connection.execute(
-                    sa.select(operations)
-                    .where(operations.c.operation_id == operation_id)
-                    .with_for_update()
-                )
-                .mappings()
-                .one()
+            row = locked_row(
+                connection, operations, operations.c.operation_id == operation_id
             )
+            if row is None:
+                raise NoResultFound("claimed operation lost before its lock")
             if row["status"] == "confirmed":
                 return
             # A foreign run does not obey this operation's acknowledgement

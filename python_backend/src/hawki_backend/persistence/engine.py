@@ -1,13 +1,13 @@
-"""Database engine and PostgreSQL lock primitives used by the backend."""
+"""Construction of the database engine the backend uses."""
 
-from collections.abc import Iterator
-from contextlib import contextmanager
+import logging
 
-import sqlalchemy as sa
 from sqlalchemy import create_engine
-from sqlalchemy.engine import Connection, Engine
+from sqlalchemy.engine import Engine
 
 from hawki_backend.settings import DatabaseSettings
+
+_logger = logging.getLogger(__name__)
 
 
 def build_engine(settings: DatabaseSettings) -> Engine:
@@ -39,44 +39,27 @@ def build_engine(settings: DatabaseSettings) -> Engine:
     )
 
 
-def locked_row(
-    connection: Connection, table: sa.Table, *conditions: object
-) -> dict | None:
-    row = (
-        connection.execute(sa.select(table).where(*conditions).with_for_update())
-        .mappings()
-        .first()
+def log_unavailable(error: Exception, store: str) -> None:
+    """Record that a store could not be reached, without the driver's message.
+
+    The driver's message can name the host, the port, the database and the
+    account, so it is never logged. The error type and the SQLSTATE are
+    enough to tell a refused connection from a broken statement.
+
+    Args:
+        error: The database error that was caught.
+        store: The store that could not answer, such as ``grant`` or
+            ``dataset``. It names the store in the logged message.
+    """
+    original = getattr(error, "orig", None)
+    _logger.error(
+        "the %s store could not be reached",
+        store,
+        extra={
+            "error_type": type(original).__name__ if original else type(error).__name__,
+            "sqlstate": getattr(original, "sqlstate", None),
+        },
     )
-    return dict(row) if row else None
 
 
-def lock_transaction(connection: Connection, key: int) -> None:
-    if connection.dialect.name == "postgresql":
-        connection.execute(sa.text("SELECT pg_advisory_xact_lock(:key)"), {"key": key})
-
-
-@contextmanager
-def try_session_lock(engine: Engine, key: int) -> Iterator[bool]:
-    """Keep the same connection checked out until its advisory lock is released."""
-    connection = engine.connect()
-    acquired = False
-    try:
-        postgres = connection.dialect.name == "postgresql"
-        if postgres:
-            acquired = connection.execute(
-                sa.text("SELECT pg_try_advisory_lock(:key)"), {"key": key}
-            ).scalar_one()
-            connection.commit()
-        yield acquired or not postgres
-    finally:
-        try:
-            if acquired:
-                connection.execute(
-                    sa.text("SELECT pg_advisory_unlock(:key)"), {"key": key}
-                )
-                connection.commit()
-        except BaseException:
-            connection.invalidate()
-            raise
-        finally:
-            connection.close()
+__all__ = ["build_engine", "log_unavailable"]
