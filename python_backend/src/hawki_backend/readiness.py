@@ -13,7 +13,8 @@ import os
 from pathlib import Path
 import time
 from datetime import timedelta
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from typing import Any
 
 import httpx
@@ -21,11 +22,12 @@ import sqlalchemy as sa
 
 from .deployment import REQUIRED_REVISION, configuration_checks, enabled
 from .persistence.engine import build_engine
+from .persistence.schema import ACTIVE_STATUS, datasets
 from .settings import load_auth_settings, load_database_settings
 
 
 def required_tables(env):
-    from .persistence.schema import datasets, dataset_grants, dataset_grant_tokens
+    from .persistence.schema import dataset_grants, dataset_grant_tokens
     from .workflow_control.schema import operations
     from .text_ingestion.schema import ingest_text_operations, ingest_text_events
     from .managed_documents.schema import TABLES as managed, documents, revisions
@@ -195,39 +197,45 @@ def verify_historical_isolation(connection, role: str | None = None) -> None:
         raise ValueError("Runtime role has historical public access")
 
 
-def check_database(env: Mapping[str, str]) -> None:
+@contextmanager
+def _read_only_database(env: Mapping[str, str]) -> Iterator[sa.Connection]:
     engine = build_engine(load_database_settings(env))
     try:
         with engine.connect() as connection, connection.begin():
             connection.execute(sa.text("SET TRANSACTION READ ONLY"))
-            head = (
-                connection.execute(
-                    sa.text("SELECT version_num FROM hawki_backend.alembic_version")
-                )
-                .scalars()
-                .all()
-            )
-            if head != [REQUIRED_REVISION]:
-                raise ValueError("Schema revision is not current")
-            if connection.execute(
-                sa.text(
-                    "SELECT rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls FROM pg_roles WHERE rolname=current_user"
-                )
-            ).scalar_one():
-                raise ValueError("Runtime role has administrative privileges")
-            verify_historical_isolation(connection)
-            if (
-                connection.execute(
-                    sa.text(
-                        "SELECT EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='hawki_backend' AND pg_has_role(current_user,c.relowner,'MEMBER'))"
-                    )
-                ).scalar_one()
-                is not False
-            ):
-                raise ValueError("Runtime owns schema objects")
-            verify_privileges(connection, env)
+            yield connection
     finally:
         engine.dispose()
+
+
+def check_database(env: Mapping[str, str]) -> None:
+    with _read_only_database(env) as connection:
+        head = (
+            connection.execute(
+                sa.text("SELECT version_num FROM hawki_backend.alembic_version")
+            )
+            .scalars()
+            .all()
+        )
+        if head != [REQUIRED_REVISION]:
+            raise ValueError("Schema revision is not current")
+        if connection.execute(
+            sa.text(
+                "SELECT rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls FROM pg_roles WHERE rolname=current_user"
+            )
+        ).scalar_one():
+            raise ValueError("Runtime role has administrative privileges")
+        verify_historical_isolation(connection)
+        if (
+            connection.execute(
+                sa.text(
+                    "SELECT EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='hawki_backend' AND pg_has_role(current_user,c.relowner,'MEMBER'))"
+                )
+            ).scalar_one()
+            is not False
+        ):
+            raise ValueError("Runtime owns schema objects")
+        verify_privileges(connection, env)
 
 
 def _http(
@@ -372,22 +380,15 @@ def _models(env: Mapping[str, str]) -> None:
         }
         for provider, selection in models.items()
     }
-    engine = build_engine(load_database_settings(env))
-    try:
-        with engine.connect() as connection, connection.begin():
-            connection.execute(sa.text("SET TRANSACTION READ ONLY"))
-            for provider, model in connection.execute(
-                sa.text(
-                    "SELECT embedding_provider,embedding_model FROM hawki_backend.datasets WHERE status='active'"
-                )
-            ):
-                if provider not in required:
-                    raise ValueError(
-                        "Active dataset provider has no query model registry"
-                    )
-                required[provider].add(model_name(provider, model))
-    finally:
-        engine.dispose()
+    with _read_only_database(env) as connection:
+        for provider, model in connection.execute(
+            sa.select(datasets.c.embedding_provider, datasets.c.embedding_model).where(
+                datasets.c.status == ACTIVE_STATUS
+            )
+        ):
+            if provider not in required:
+                raise ValueError("Active dataset provider has no query model registry")
+            required[provider].add(model_name(provider, model))
     if any(not names <= available[provider] for provider, names in required.items()):
         raise ValueError("Required models unavailable")
 
@@ -469,7 +470,6 @@ def _required_qdrant_collections(connection: sa.Connection) -> set[str]:
     still count as history; lack of current documents is not proof of an unused
     dataset. Include URL requests that have not published a source yet.
     """
-    from .persistence.schema import datasets
     from .managed_documents.schema import documents
     from .text_ingestion.schema import ingest_text_operations
     from .url_ingestion.schema import requests, sources
@@ -500,13 +500,8 @@ def _required_qdrant_collections(connection: sa.Connection) -> set[str]:
 
 def _qdrant(env: Mapping[str, str], consumer: str = "query") -> None:
     names = _qdrant_inventory(env, consumer)
-    engine = build_engine(load_database_settings(env))
-    try:
-        with engine.connect() as connection, connection.begin():
-            connection.execute(sa.text("SET TRANSACTION READ ONLY"))
-            required = _required_qdrant_collections(connection)
-    finally:
-        engine.dispose()
+    with _read_only_database(env) as connection:
+        required = _required_qdrant_collections(connection)
     if not required <= names:
         raise ValueError("Canonical collection unavailable")
 
@@ -524,27 +519,22 @@ def graph_required(env: Mapping[str, str]) -> bool:
         )
     ):
         return True
-    engine = build_engine(load_database_settings(env))
-    try:
-        with engine.connect() as connection, connection.begin():
-            connection.execute(sa.text("SET TRANSACTION READ ONLY"))
-            rows = connection.execute(
-                sa.text(
-                    "SELECT graph_enabled,neo4j_namespace FROM hawki_backend.datasets WHERE status='active'"
-                )
+    with _read_only_database(env) as connection:
+        rows = connection.execute(
+            sa.select(datasets.c.graph_enabled, datasets.c.neo4j_namespace).where(
+                datasets.c.status == ACTIVE_STATUS
             )
-            required = False
-            for graph, namespace in rows:
-                if (
-                    type(graph) is not bool
-                    or graph
-                    and (not isinstance(namespace, str) or not namespace.strip())
-                ):
-                    raise ValueError("Canonical dataset graph scope unavailable")
-                required |= graph
-            return required
-    finally:
-        engine.dispose()
+        )
+        required = False
+        for graph, namespace in rows:
+            if (
+                type(graph) is not bool
+                or graph
+                and (not isinstance(namespace, str) or not namespace.strip())
+            ):
+                raise ValueError("Canonical dataset graph scope unavailable")
+            required |= graph
+        return required
 
 
 def _reranker(env: Mapping[str, str], *, inference: bool = True) -> None:

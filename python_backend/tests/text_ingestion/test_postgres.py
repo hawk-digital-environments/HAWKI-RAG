@@ -33,6 +33,7 @@ from hawki_backend.workflow_control.service import WorkflowControl
 from .conftest import payload
 from .test_writer_fencing import writer_event
 from hawki_backend.main import create_app
+from .conftest import ingest_text
 from .test_delete_snapshot import (
     test_delayed_delete_selects_b_after_a_was_deleted as check_collection_interleaving,
     test_stale_final_snapshot_never_removes_artifacts_or_marks_successor_deleted as check_stale_snapshot,
@@ -96,6 +97,15 @@ def pg(env, monkeypatch):
         query_settings=env.service._query_settings,
         workflow_control=control,
     )
+    app = create_app(
+        authenticator=env.authenticator,
+        text_ingestion_service=service,
+        text_ingestion_secret="event-test-secret",
+    )
+    # Match the in-memory fixture used by the shared deletion scenarios.
+    app.add_api_route(
+        "/v1/text-ingestions", ingest_text, methods=["POST"], include_in_schema=False
+    )
     yield SimpleNamespace(
         **{
             **vars(env),
@@ -103,11 +113,7 @@ def pg(env, monkeypatch):
             "repository": repository,
             "service": service,
             "control": control,
-            "app": create_app(
-                authenticator=env.authenticator,
-                text_ingestion_service=service,
-                text_ingestion_secret="event-test-secret",
-            ),
+            "app": app,
         }
     )
     with engine.begin() as conn:

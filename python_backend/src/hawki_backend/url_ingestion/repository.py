@@ -22,13 +22,16 @@ from hawki_backend.text_ingestion.writers import (
     update_writer,
     writers_released,
 )
+from hawki_backend.workflow_control.repository import source_workflow_operation
 from hawki_backend.workflow_control.schema import operations
 
 from .errors import UrlIngestionError
 from .cadence import next_refresh
 from .artifacts import verify_manifest
 from .identity import digest, source_identity
-from .locking import lock, lock_key, one
+from hawki_backend.persistence.engine import locked_row, try_session_lock
+
+from .locking import lock, lock_key
 from .schema import events, generations, requests, sources
 
 
@@ -66,7 +69,7 @@ class UrlRepository:
 
     def source(self, tenant: str, source_id: str) -> dict:
         with self.engine.connect() as connection:
-            row = one(
+            row = locked_row(
                 connection,
                 sources,
                 sources.c.tenant_id == tenant,
@@ -94,7 +97,7 @@ class UrlRepository:
 
     def generation(self, operation_id: str) -> dict:
         with self.engine.connect() as connection:
-            row = one(
+            row = locked_row(
                 connection,
                 generations,
                 generations.c.url_ingestion_operation_id == operation_id,
@@ -103,9 +106,11 @@ class UrlRepository:
             raise UrlIngestionError(404, "URL operation was not found.")
         return row
 
-    def task(self, tenant: str, task_id: str) -> tuple[dict, list[dict]]:
+    def task(
+        self, tenant: str, task_id: str, *, include_generations: bool = True
+    ) -> tuple[dict, list[dict]]:
         with self.engine.connect() as connection:
-            row = one(
+            row = locked_row(
                 connection,
                 requests,
                 requests.c.tenant_id == tenant,
@@ -113,6 +118,8 @@ class UrlRepository:
             )
             if row is None:
                 raise UrlIngestionError(404, "URL task was not found.")
+            if not include_generations:
+                return row, []
             children = list(
                 connection.execute(
                     sa.select(generations)
@@ -148,7 +155,7 @@ class UrlRepository:
                 )
                 require_grant(connection, principal, values["dataset_id"])
             lock(connection, "url-request:" + values["request_id"])
-            previous = one(
+            previous = locked_row(
                 connection, requests, requests.c.request_id == values["request_id"]
             )
             if previous:
@@ -166,7 +173,9 @@ class UrlRepository:
                 ]
             # Prevent supplied task IDs from aliasing another principal/request.
             lock(connection, "url-task:" + values["task_id"])
-            if one(connection, requests, requests.c.task_id == values["task_id"]):
+            if locked_row(
+                connection, requests, requests.c.task_id == values["task_id"]
+            ):
                 raise UrlIngestionError(409, "Task identity already exists.")
             connection.execute(requests.insert().values(**values))
             prepared = []
@@ -182,7 +191,9 @@ class UrlRepository:
                 # The same key is also held as a session lock across dispatch
                 # and cleanup, so a delayed dispatcher cannot cross a fence.
                 lock(connection, "url-source:" + source_id)
-                source = one(connection, sources, sources.c.source_id == source_id)
+                source = locked_row(
+                    connection, sources, sources.c.source_id == source_id
+                )
                 # Task intent reserves its sources before any fencing/remote I/O.
                 # All admissions hold the dataset lock, so a recrawl cannot slip
                 # between intent acceptance and the first per-source claim.
@@ -248,7 +259,7 @@ class UrlRepository:
                         409, "Scheduled refresh skipped: source is busy or not due."
                     )
                 if source.get("pending_operation_id"):
-                    active = one(
+                    active = locked_row(
                         connection,
                         generations,
                         generations.c.url_ingestion_operation_id
@@ -326,36 +337,17 @@ class UrlRepository:
 
     @contextmanager
     def execution_owner(self, operation: dict) -> Iterator[None]:
-        connection = self.engine.connect()
-        acquired = False
         key = lock_key("url-source:" + operation["source_id"])
-        try:
-            if connection.dialect.name == "postgresql":
-                acquired = connection.execute(
-                    sa.text("SELECT pg_try_advisory_lock(:key)"), {"key": key}
-                ).scalar_one()
-                connection.commit()
-                if not acquired:
-                    raise UrlIngestionError(
-                        202, "URL operation is already being reconciled."
-                    )
+        with try_session_lock(self.engine, key) as acquired:
+            if not acquired:
+                raise UrlIngestionError(
+                    202, "URL operation is already being reconciled."
+                )
             yield
-        finally:
-            try:
-                if acquired:
-                    connection.execute(
-                        sa.text("SELECT pg_advisory_unlock(:key)"), {"key": key}
-                    )
-                    connection.commit()
-            except BaseException:
-                connection.invalidate()
-                raise
-            finally:
-                connection.close()
 
     def snapshot(self, operation: dict, *, drained: bool) -> list[dict]:
         with self.engine.begin() as connection:
-            source = one(
+            source = locked_row(
                 connection, sources, sources.c.source_id == operation["source_id"]
             )
             if (
@@ -366,7 +358,7 @@ class UrlRepository:
                 raise UrlIngestionError(409, "URL generation ownership changed.")
             owners = []
             for operation_id in operation["cleanup_operations"]:
-                row = one(
+                row = locked_row(
                     connection,
                     generations,
                     generations.c.url_ingestion_operation_id == operation_id,
@@ -396,7 +388,7 @@ class UrlRepository:
         start was never admitted have neither a remote crawler nor sink writers.
         """
         with self.engine.begin() as connection:
-            row = one(
+            row = locked_row(
                 connection,
                 generations,
                 generations.c.url_ingestion_operation_id
@@ -429,7 +421,7 @@ class UrlRepository:
 
     def closed_empty(self, operation_id: str, run_id: str) -> None:
         with self.engine.begin() as connection:
-            row = one(
+            row = locked_row(
                 connection,
                 generations,
                 generations.c.url_ingestion_operation_id == operation_id,
@@ -451,7 +443,7 @@ class UrlRepository:
     def advance(self, operation: dict, stage: str) -> dict:
         self.snapshot(operation, drained=True)
         with self.engine.begin() as connection:
-            row = one(
+            row = locked_row(
                 connection, sources, sources.c.source_id == operation["source_id"]
             )
             if (
@@ -492,7 +484,7 @@ class UrlRepository:
                 # Closed gates fence stale callbacks; keeping old generations
                 # unretired preserves their owned sinks/artifacts for deletion.
                 for old_id in operation["cleanup_operations"]:
-                    old = one(
+                    old = locked_row(
                         connection,
                         generations,
                         generations.c.url_ingestion_operation_id == old_id,
@@ -522,10 +514,10 @@ class UrlRepository:
 
     def dispatched(self, operation: dict, receipt: dict) -> None:
         with self.engine.begin() as connection:
-            source = one(
+            source = locked_row(
                 connection, sources, sources.c.source_id == operation["source_id"]
             )
-            row = one(
+            row = locked_row(
                 connection,
                 generations,
                 generations.c.url_ingestion_operation_id
@@ -533,17 +525,10 @@ class UrlRepository:
             )
             if row["run_id"] not in {None, receipt["run_id"]}:
                 raise UrlIngestionError(409, "URL dispatch run differs.")
-            control = list(
-                connection.execute(
-                    sa.select(operations).where(
-                        operations.c.workflow_id == row["workflow_id"],
-                        operations.c.action == "source",
-                    )
-                ).mappings()
-            )
+            control = source_workflow_operation(connection, row["workflow_id"])
             if (
-                len(control) != 1
-                or control[0]["payload"]["workflow_input"] != row["workflow_input"]
+                control is None
+                or control["payload"]["workflow_input"] != row["workflow_input"]
             ):
                 raise UrlIngestionError(409, "URL dispatch ownership differs.")
             connection.execute(
@@ -554,7 +539,7 @@ class UrlRepository:
                 )
                 .values(
                     run_id=receipt["run_id"],
-                    workflow_operation_id=control[0]["operation_id"],
+                    workflow_operation_id=control["operation_id"],
                     stage="completed" if row["stage"] == "completed" else "dispatched",
                     writer_state=dict(
                         row["writer_state"],
@@ -579,20 +564,13 @@ class UrlRepository:
     def workflow_operation(self, operation: dict) -> dict:
         """Read the existing dispatch identity, including publication-before-receipt."""
         with self.engine.connect() as connection:
-            rows = list(
-                connection.execute(
-                    sa.select(operations).where(
-                        operations.c.workflow_id == operation["workflow_id"],
-                        operations.c.action == "source",
-                    )
-                ).mappings()
-            )
+            control = source_workflow_operation(connection, operation["workflow_id"])
         if (
-            len(rows) != 1
-            or rows[0]["payload"]["workflow_input"] != operation["workflow_input"]
+            control is None
+            or control["payload"]["workflow_input"] != operation["workflow_input"]
         ):
             raise UrlIngestionError(409, "URL dispatch ownership differs.")
-        return dict(rows[0])
+        return dict(control)
 
     def record_workflow_terminal(self, operation: dict, evidence: dict) -> dict:
         """Persist the exact final outcome before allowing Temporal to close."""
@@ -604,7 +582,7 @@ class UrlRepository:
         ):
             raise UrlIngestionError(409, "URL terminal evidence differs.")
         with self.engine.begin() as connection:
-            row = one(
+            row = locked_row(
                 connection,
                 generations,
                 generations.c.url_ingestion_operation_id
@@ -643,7 +621,7 @@ class UrlRepository:
 
     def acknowledge_workflow_terminal(self, operation: dict) -> None:
         with self.engine.begin() as connection:
-            row = one(
+            row = locked_row(
                 connection,
                 generations,
                 generations.c.url_ingestion_operation_id
@@ -664,10 +642,10 @@ class UrlRepository:
     def dispatch_owner(self, operation: dict) -> dict:
         """Recheck a selected start while resume holds the source session lock."""
         with self.engine.begin() as connection:
-            source = one(
+            source = locked_row(
                 connection, sources, sources.c.source_id == operation["source_id"]
             )
-            row = one(
+            row = locked_row(
                 connection,
                 generations,
                 generations.c.url_ingestion_operation_id
@@ -687,7 +665,7 @@ class UrlRepository:
 
     def record_external_job(self, operation_id: str, evidence: dict) -> dict:
         with self.engine.begin() as connection:
-            row = one(
+            row = locked_row(
                 connection,
                 generations,
                 generations.c.url_ingestion_operation_id == operation_id,
@@ -722,20 +700,13 @@ class UrlRepository:
                 sa.select(generations).where(generations.c.workflow_id == workflow_id)
             ).mappings()
         )
-        controls = list(
-            connection.execute(
-                sa.select(operations).where(
-                    operations.c.workflow_id == workflow_id,
-                    operations.c.action == "source",
-                )
-            ).mappings()
-        )
-        if len(candidates) != 1 or len(controls) != 1:
+        control = source_workflow_operation(connection, workflow_id)
+        if len(candidates) != 1 or control is None:
             raise UrlIngestionError(
                 409, "URL workflow ownership is unknown or ambiguous."
             )
         row = dict(candidates[0])
-        wire = controls[0]["payload"]["workflow_input"]
+        wire = control["payload"]["workflow_input"]
         if (
             wire != row["workflow_input"]
             or wire.get("owner") != "url"
@@ -767,14 +738,18 @@ class UrlRepository:
                     raise UrlIngestionError(
                         409, "Dataset writer admission is closed."
                     ) from None
-            source = one(connection, sources, sources.c.source_id == row["source_id"])
-            row = one(
+            source = locked_row(
+                connection, sources, sources.c.source_id == row["source_id"]
+            )
+            row = locked_row(
                 connection,
                 generations,
                 generations.c.url_ingestion_operation_id
                 == row["url_ingestion_operation_id"],
             )
-            previous = one(connection, events, events.c.event_id == event.event_id)
+            previous = locked_row(
+                connection, events, events.c.event_id == event.event_id
+            )
             if previous and previous["payload_hash"] != payload_hash:
                 raise UrlIngestionError(409, "Event ID collision.")
             try:
@@ -821,14 +796,18 @@ class UrlRepository:
             state = "running"
         with self.engine.begin() as connection:
             lock(connection, "url-event:" + event.event_id)
-            previous = one(connection, events, events.c.event_id == event.event_id)
+            previous = locked_row(
+                connection, events, events.c.event_id == event.event_id
+            )
             if previous:
                 if previous["payload_hash"] != payload_hash:
                     raise UrlIngestionError(409, "Event ID collision.")
                 return previous["receipt"] | {"duplicate": True}
             row = self.owner(connection, event.workflow_id)
-            source = one(connection, sources, sources.c.source_id == row["source_id"])
-            row = one(
+            source = locked_row(
+                connection, sources, sources.c.source_id == row["source_id"]
+            )
+            row = locked_row(
                 connection,
                 generations,
                 generations.c.url_ingestion_operation_id
@@ -966,11 +945,11 @@ class UrlRepository:
         if not failed:
             return False
         with self.engine.begin() as connection:
-            source = one(
+            source = locked_row(
                 connection, sources, sources.c.source_id == operation["source_id"]
             )
             row = self.owner(connection, operation["workflow_id"])
-            row = one(
+            row = locked_row(
                 connection,
                 generations,
                 generations.c.url_ingestion_operation_id

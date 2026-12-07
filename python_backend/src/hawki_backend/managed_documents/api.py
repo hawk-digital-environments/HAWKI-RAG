@@ -8,7 +8,6 @@ from pathlib import PurePosixPath
 from urllib.parse import unquote
 from typing import Annotated, Any
 
-import sqlalchemy as sa
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field, ValidationError
@@ -21,7 +20,7 @@ from hawki_backend.authorization import AuthorizationUnavailableError
 from hawki_backend.text_ingestion.api import _verify_signature
 from hawki_backend.text_ingestion.settings import MAX_REQUEST_BYTES
 from hawki_backend.text_ingestion.writers import WriterEvent
-from hawki_backend.workflow_control.schema import operations
+from hawki_backend.workflow_control.repository import source_workflow_operation
 from hawki_rag_contracts.pipeline.status import PipelineWorkerEvent, PipelineStageStatus
 from hawki_rag_contracts.pipeline.temporal import MARK_SOURCE_READY_ACTIVITY
 
@@ -533,17 +532,10 @@ async def ownership(request: Request) -> JSONResponse:
         workflow_id = json.loads(raw)["workflow_id"]
         instance = service(request)
         with instance.repository.engine.connect() as connection:
-            rows = list(
-                connection.execute(
-                    sa.select(operations).where(
-                        operations.c.workflow_id == workflow_id,
-                        operations.c.action == "source",
-                    )
-                ).mappings()
-            )
-            if len(rows) != 1:
+            control = source_workflow_operation(connection, workflow_id)
+            if control is None:
                 raise ManagedError(409, "Workflow ownership is unknown or ambiguous.")
-            wire = rows[0]["payload"]["workflow_input"]
+            wire = control["payload"]["workflow_input"]
             if "managed_document_id" not in wire or wire["managed_document_id"] is None:
                 owner = "laravel"
             else:
