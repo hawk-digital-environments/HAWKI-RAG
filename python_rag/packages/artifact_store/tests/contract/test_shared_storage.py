@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-import re
+import yaml
 
 
 PYTHON_ROOT = next(
@@ -15,9 +15,8 @@ ROOT = PYTHON_ROOT.parent
 COMPOSE_FILE = ROOT / "docker-compose.yml"
 COMPOSE_FILES = (
     COMPOSE_FILE,
-    ROOT / "docker-compose.local.yml",
-    ROOT / "docker-compose-gpu-override.yml",
-    ROOT / "docker-compose.external-models.yml",
+    ROOT / "docker/compose/local.yml",
+    ROOT / "docker/compose/runtime.yml",
 )
 ENV_EXAMPLE_FILE = ROOT / ".env.example"
 MAKEFILE = ROOT / "Makefile"
@@ -37,14 +36,15 @@ PYTHON_PERMISSIONS_HOOK = (
 )
 
 
-def _service_block(name: str) -> str:
-    compose = COMPOSE_FILE.read_text(encoding="utf-8")
-    match = re.search(
-        rf"(?ms)^  {re.escape(name)}:\n(?P<body>.*?)(?=^  [a-zA-Z0-9_-]+:\n|^volumes:\n)",
-        compose,
-    )
-    assert match is not None, name
-    return match.group("body")
+def _service(name: str) -> dict:
+    return yaml.safe_load(COMPOSE_FILE.read_text())["services"][name]
+
+
+def _runtime(name: str) -> dict:
+    entry = _service(name)["extends"]
+    return yaml.safe_load((ROOT / entry["file"]).read_text())["services"][
+        entry["service"].split("}")[-1]
+    ]
 
 
 def test_compose_files_do_not_define_a_migrator_container() -> None:
@@ -64,8 +64,14 @@ def test_make_uses_explicit_python_migrations() -> None:
 
 
 def test_backend_requires_live_readiness_and_removed_services_cannot_start() -> None:
-    backend = _service_block("rag_backend")
-    assert '"hawki_backend.readiness", "--live"' in backend
+    backend = _runtime("rag_backend")
+    assert backend["healthcheck"]["test"] == [
+        "CMD",
+        "python",
+        "-m",
+        "hawki_backend.readiness",
+        "--live",
+    ]
     assert "hawki_rag_app:" not in COMPOSE_FILE.read_text()
     assert "hawki_rag_bridge:" not in COMPOSE_FILE.read_text()
     assert not (ROOT / "docker/laravel.Dockerfile").exists()
@@ -74,11 +80,11 @@ def test_backend_requires_live_readiness_and_removed_services_cannot_start() -> 
 def test_writable_python_roles_use_root_bootstrap_and_nonroot_runtime_contract() -> (
     None
 ):
-    runtime_env = ENV_EXAMPLE_FILE.read_text(encoding="utf-8")
+    runtime_env = (ROOT / "docker/env/identity.env").read_text(encoding="utf-8")
     permissions_hook = PYTHON_PERMISSIONS_HOOK.read_text(encoding="utf-8")
 
-    assert re.search(r"(?m)^PUID=[1-9][0-9]*$", runtime_env)
-    assert re.search(r"(?m)^PGID=[1-9][0-9]*$", runtime_env)
+    assert "PUID=${PUID:-1000}" in runtime_env.splitlines()
+    assert "PGID=${PGID:-1000}" in runtime_env.splitlines()
     assert 'shared_gid="${PIPELINE_SHARED_STORAGE_GID:-}"' in permissions_hook
     assert 'usermod --append --groups "$shared_group" www-data' in permissions_hook
     assert 'chown -R www-data:www-data "$writable_dir"' in permissions_hook
@@ -88,27 +94,28 @@ def test_writable_python_roles_use_root_bootstrap_and_nonroot_runtime_contract()
         "converter_worker",
         "indexer_worker",
     ):
-        service = _service_block(name)
-        assert "user:" not in service
-        assert "dockerfile: python_rag/Dockerfile" in service
-        assert "stop_grace_period: 15s" in service
-        assert "hawki_rag_app:" not in service
-        assert "rag_backend:" in service
+        service = _service(name)
+        runtime = _runtime(name)
+        assert "user" not in service and "user" not in runtime
+        assert service["build"]["dockerfile"] == "python_rag/Dockerfile"
+        assert runtime["stop_grace_period"] == "15s"
+        assert "hawki_rag_app" not in runtime["depends_on"]
+        assert "rag_backend" in runtime["depends_on"]
         # URL readiness itself depends on the scraper worker polling Temporal.
         backend_condition = (
             "service_started" if name == "scraper_worker" else "service_healthy"
         )
-        assert f"rag_backend:\n        condition: {backend_condition}" in service
-        assert '  - "${PGID}"' in service
+        assert runtime["depends_on"]["rag_backend"]["condition"] == backend_condition
+        assert service["group_add"] == ["${PGID:-1000}"]
 
 
 def test_compose_keeps_security_settings_server_side() -> None:
     base_compose = COMPOSE_FILE.read_text(encoding="utf-8")
-    assert "x-service-env: &service_env" in base_compose
-    assert "${RAG_COMPOSE_ENV_FILE:-.env}" in base_compose
-    backend = _service_block("rag_backend")
-    backend_env = (ROOT / "docker/env/backend.env").read_text()
-    assert "./docker/env/backend.env" in backend
+    assert "x-service-env: &service_env" not in base_compose
+    assert "${RAG_COMPOSE_ENV_FILE:-.env}" not in base_compose
+    backend = _service("rag_backend")
+    backend_env = (ROOT / "_docker_production/env/backend.env").read_text()
+    assert "./_docker_production/env/backend.env" in backend["env_file"]
     assert "RAG_BACKEND_SERVICE_ONLY=true" in backend_env.splitlines()
     assert "RAG_BACKEND_REQUIRE_READY_SCHEMA=true" in backend_env.splitlines()
     callback_env = (ROOT / "docker/env/worker-callback.env").read_text()
@@ -121,16 +128,16 @@ def test_compose_keeps_security_settings_server_side() -> None:
         "converter_worker",
         "indexer_worker",
     ):
-        assert "./docker/env/worker-callback.env" in _service_block(name)
-    assert "ports:" not in backend
+        assert "./docker/env/worker-callback.env" in _service(name)["env_file"]
+    assert "ports" not in backend and "ports" not in _runtime("rag_backend")
 
 
 def test_neo4j_receives_only_its_server_auth_adapter() -> None:
-    neo4j = _service_block("neo4j")
+    neo4j = _service("neo4j")
     neo4j_env = NEO4J_ENV_FILE.read_text(encoding="utf-8")
 
-    assert "env_file:\n      - docker/env/neo4j.env" in neo4j
-    assert "NEO4J_AUTH=${NEO4J_USER}/${NEO4J_PASSWORD}" in neo4j_env
+    assert neo4j["env_file"] == ["docker/env/neo4j.env"]
+    assert "NEO4J_AUTH=${NEO4J_USER:-neo4j}/${NEO4J_PASSWORD:-change_me}" in neo4j_env
     assert "NEO4J_HTTP_URL" not in neo4j_env
     assert "NEO4J_URI" not in neo4j_env
 

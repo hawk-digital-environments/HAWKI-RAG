@@ -16,7 +16,7 @@ import httpx
 # Direct script execution adds only this file's directory to the import path.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from shared.local_api_client import api_url, service_headers  # noqa: E402
+from shared.local_api_client import ServiceTokenError, api_url, management_auth  # noqa: E402
 
 REPORT = Path("/tmp/rawki-orphan-graph-smoke.json")
 CONTENT = b"""# Project Cedar acceptance fixture
@@ -50,7 +50,7 @@ def main() -> None:
         timeout=240,
         trust_env=False,
         base_url=api_url(),
-        headers=service_headers(),
+        auth=management_auth,
     ) as client:
 
         def request(method: str, path: str, **kwargs) -> dict:
@@ -234,4 +234,7 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except ServiceTokenError as exc:
+        raise SystemExit(str(exc)) from None

@@ -6,7 +6,7 @@ import hashlib
 import hmac
 import json
 import time
-from unittest.mock import Mock
+from unittest.mock import MagicMock, Mock
 
 from fastapi import FastAPI, HTTPException
 import httpx
@@ -169,3 +169,57 @@ def test_graph_default_is_server_owned_and_scope_stays_derived(monkeypatch):
     monkeypatch.setenv("RAG_BACKEND_DATASET_GRAPH_ENABLED", "maybe")
     with pytest.raises(ValueError):
         _dataset_graph_default()
+
+
+def test_missing_archive_requires_a_matching_database_and_volume(tmp_path, monkeypatch):
+    from hawki_backend import historical_archive
+
+    marker = tmp_path / ".rawki-installation"
+    archive = tmp_path / ".historical-orphans"
+    monkeypatch.setattr(historical_archive, "INSTALLATION_MARKER", marker)
+    monkeypatch.setenv("RAG_BACKEND_HISTORICAL_ARCHIVE_ROOT", str(archive))
+    engine = MagicMock()
+    acquire = Mock(return_value=engine)
+    monkeypatch.setattr(historical_archive, "load_database_settings", lambda: None)
+    monkeypatch.setattr(historical_archive, "build_engine", acquire)
+    with pytest.raises(HTTPException, match="503"):
+        require_unreserved({})
+    acquire.assert_not_called()
+    marker.write_text("a" * 32)
+    lookup = engine.connect.return_value.__enter__.return_value.scalar
+    lookup.return_value = False
+    with pytest.raises(HTTPException, match="503"):
+        require_unreserved({})
+    assert lookup.call_args.args[1] == {"identity": "rawki-fresh:" + "a" * 32}
+    lookup.return_value = True
+    require_unreserved({})
+    archive.mkdir()
+    with pytest.raises(HTTPException, match="503"):
+        require_unreserved({})
+    assert lookup.call_count == 2
+
+
+def test_recovered_installation_requires_its_original_archive(archived, monkeypatch):
+    from hawki_backend import historical_archive
+
+    path, record = archived
+    marker = path.parent / ".rawki-installation"
+    marker.write_text(f"{'a' * 32}:{path.stem}")
+    monkeypatch.setattr(historical_archive, "INSTALLATION_MARKER", marker)
+
+    require_unreserved({"dataset_id": "new-dataset"})
+    with pytest.raises(HTTPException, match="409"):
+        require_unreserved({"dataset_id": "legacy"})
+
+    path.unlink()
+    record["reserved_identifiers"] = {"dataset_id": ["different"]}
+    create_archive(path.parent, record)
+    with pytest.raises(HTTPException, match="503"):
+        require_unreserved({"dataset_id": "legacy"})
+
+    create_archive(
+        path.parent, {**record, "reserved_identifiers": {"dataset_id": ["legacy"]}}
+    )
+    # A new valid archive for the same identifier still cannot replace the original.
+    with pytest.raises(HTTPException, match="503"):
+        require_unreserved({})

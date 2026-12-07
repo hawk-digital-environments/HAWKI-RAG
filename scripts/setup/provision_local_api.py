@@ -11,17 +11,18 @@ import os
 from pathlib import Path
 import secrets
 import subprocess
-from urllib.parse import quote
+import sys
+from tempfile import NamedTemporaryFile
 
 import certifi
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
-import jwt
+from sqlalchemy.engine import make_url, URL
 
 ROOT = Path(__file__).resolve().parents[2]
-MATERIAL = ROOT / ".secrets/local-api"
+MATERIAL = Path.home() / ".local/share/rawki"
 ISSUER = "https://rawki-local-auth:8443"
 KID = "rawki-local-development-1"
 BACKEND_ENV = MATERIAL / "backend.env"
@@ -35,17 +36,43 @@ def docker_json(*arguments):
 
 
 def write(path, value, mode=0o600):
-    path.write_bytes(value if isinstance(value, bytes) else value.encode())
-    path.chmod(mode)
+    with NamedTemporaryFile(dir=path.parent, delete=False) as output:
+        temporary = Path(output.name)
+        try:
+            output.write(value if isinstance(value, bytes) else value.encode())
+            output.flush()
+            os.fsync(output.fileno())
+            temporary.chmod(mode)
+            os.replace(temporary, path)
+        finally:
+            temporary.unlink(missing_ok=True)
 
 
 def secret(name):
     path = MATERIAL / name
-    value = path.read_text().strip() if path.exists() else secrets.token_urlsafe(48)
+    try:
+        value = path.read_text().strip()
+    except FileNotFoundError:
+        value = secrets.token_urlsafe(48)
+        write(path, value + "\n")
     if len(value) < 32 or any(char.isspace() for char in value):
         raise ValueError("Existing local credential has an invalid format")
-    write(path, value + "\n")
     return value
+
+
+def provision_callback_secret(directory: Path) -> None:
+    """Keep a local default while allowing Compose to apply an explicit override."""
+    path = directory / "worker-callback.env"
+    try:
+        descriptor = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        with os.fdopen(descriptor, "w", encoding="utf-8") as output:
+            output.write(
+                "RAG_WORKER_CALLBACK_SECRET=${RAG_WORKER_CALLBACK_SECRET:-"
+                + secrets.token_urlsafe(48)
+                + "}\n"
+            )
+    except FileExistsError:
+        return
 
 
 def key(path):
@@ -101,7 +128,7 @@ def certificate_material(private):
             )
             .sign(ca_key, hashes.SHA256())
         )
-        write(ca_path, ca.public_bytes(serialization.Encoding.PEM), 0o644)
+        write(ca_path, ca.public_bytes(serialization.Encoding.PEM))
     leaf_key = key(private / "server.key")
     leaf_path = private / "server.pem"
     if not leaf_path.exists():
@@ -150,11 +177,12 @@ def certificate_material(private):
             )
             .sign(ca_key, hashes.SHA256())
         )
-        write(leaf_path, leaf.public_bytes(serialization.Encoding.PEM), 0o644)
+        write(leaf_path, leaf.public_bytes(serialization.Encoding.PEM))
+    trust = MATERIAL / "trust"
+    trust.mkdir(exist_ok=True, mode=0o700)
     write(
-        MATERIAL / "ca-bundle.pem",
+        trust / "ca-bundle.pem",
         Path(certifi.where()).read_bytes() + b"\n" + ca_path.read_bytes(),
-        0o644,
     )
 
 
@@ -162,31 +190,45 @@ def env_value(value):
     return "'" + str(value).replace("\\", "\\\\").replace("'", "\\'") + "'"
 
 
-def _model_settings(base: dict[str, str]) -> dict[str, str]:
-    query_models = base.get("RAG_BACKEND_QUERY_MODELS")
-    if query_models is None:
-        query_models = json.dumps(
-            {
-                "ollama": {
-                    "chat_model": base["OLLAMA_RAG_MODEL"],
-                    "vision_model": base["OLLAMA_VISION_MODEL"],
-                }
-            },
-            separators=(",", ":"),
-        )
-    provider = base.get("RAG_BACKEND_DATASET_EMBEDDING_PROVIDER", "ollama")
-    embedding_model = base.get("RAG_BACKEND_DATASET_EMBEDDING_MODEL")
-    if embedding_model is None and provider == "ollama":
-        embedding_model = base["OLLAMA_EMBED_MODEL"]
-    if not embedding_model:
-        raise ValueError(
-            "Set RAG_BACKEND_DATASET_EMBEDDING_MODEL for local development"
-        )
-    return {
-        "RAG_BACKEND_QUERY_MODELS": query_models,
-        "RAG_BACKEND_DATASET_EMBEDDING_PROVIDER": provider,
-        "RAG_BACKEND_DATASET_EMBEDDING_MODEL": embedding_model,
-    }
+def runtime_dsn(base: dict[str, str], previous: str | None) -> str:
+    explicit = base.get("RAG_BACKEND_DB_DSN")
+    # Older templates supplied this placeholder, which provisioning ignored.
+    placeholder = (
+        "postgresql+psycopg://hawki_backend_app:change_me@postgres:5432/hawki_rag"
+    )
+    if explicit and explicit != placeholder:
+        return explicit
+
+    legacy = MATERIAL / "runtime-db-password"
+    if previous:
+        password = make_url(previous).password
+    elif legacy.is_file():
+        password = legacy.read_text(encoding="utf-8").strip()
+    else:
+        password = secrets.token_urlsafe(48)
+    if not password or password == "change_me":
+        raise ValueError("A restricted runtime credential is required")
+    return URL.create(
+        "postgresql+psycopg",
+        username="hawki_backend_app",
+        password=password,
+        host="postgres",
+        port=5432,
+        database=base["DB_DATABASE"],
+    ).render_as_string(hide_password=False)
+
+
+def local_reranker_setting(env_file: Path) -> str:
+    """Preserve the implicit mode of installations using an older custom env."""
+    prefix = "RAG_BACKEND_QUERY_RERANKER=${RAG_BACKEND_QUERY_RERANKER:-"
+    default = "none"
+    if BACKEND_ENV.is_file():
+        for line in BACKEND_ENV.read_text(encoding="utf-8").splitlines():
+            if line in (prefix + "none}", prefix + "external}"):
+                return line
+        if env_file.resolve() != (ROOT / ".env.example").resolve():
+            default = "external"
+    return prefix + default + "}"
 
 
 def main():
@@ -197,30 +239,48 @@ def main():
     context = docker_json("context", "inspect")[0]
     if not context["Endpoints"]["docker"]["Host"].startswith("unix://"):
         raise ValueError("A local Unix Docker context is required")
-    initial = docker_json("compose", "config", "--format", "json")
-    base = initial["services"]["postgres"]["environment"]
-    if base.get("DB_HOST") != "postgres" or base.get("DB_DATABASE") != base.get(
-        "POSTGRES_DB"
+    if sys.argv[1:] == ["--check-host"]:
+        return
+    env_file = os.environ.get("ENV_FILE") or (
+        ".env" if (ROOT / ".env").is_file() else ".env.example"
+    )
+    files = ()
+    if not os.environ.get("COMPOSE_FILE"):
+        base_file = os.environ.get("BASE_COMPOSE_FILE", "docker-compose.yml")
+        files = ("-f", base_file, "-f", "docker/compose/local.yml")
+    config = docker_json(
+        "compose", "--env-file", env_file, *files, "config", "--format", "json"
+    )
+    services = config["services"]
+    backend_env = services["rag_backend"]["environment"]
+    if "change_me" in (
+        os.environ.get("RAG_WORKER_CALLBACK_SECRET"),
+        backend_env.get("RAG_WORKER_CALLBACK_SECRET"),
     ):
+        raise ValueError("The callback signing credential must not be a placeholder")
+    if backend_env.get(
+        "RAG_BACKEND_DATASET_EMBEDDING_PROVIDER"
+    ) != "ollama" and not backend_env.get("RAG_BACKEND_DATASET_EMBEDDING_MODEL"):
         raise ValueError(
-            "The existing local Postgres configuration must be unambiguous"
+            "Set RAG_BACKEND_DATASET_EMBEDDING_MODEL for local development"
         )
-    model_settings = _model_settings(base)
-    (ROOT / ".secrets").mkdir(exist_ok=True, mode=0o700)
-    (ROOT / ".secrets").chmod(0o700)
-    MATERIAL.mkdir(exist_ok=True, mode=0o755)
-    MATERIAL.chmod(0o755)
+    base = {
+        **config["x-local-provisioning"],
+        "DB_DATABASE": services["postgres"]["environment"]["POSTGRES_DB"],
+    }
+    if base.get("DB_HOST") != "postgres":
+        raise ValueError("Local provisioning requires the Compose postgres service")
+    MATERIAL.mkdir(parents=True, exist_ok=True, mode=0o700)
+    MATERIAL.chmod(0o700)
+    provision_callback_secret(MATERIAL)
     private = MATERIAL / "issuer"
     private.mkdir(exist_ok=True, mode=0o700)
     private.chmod(0o700)
-    runtime_password = secret("runtime-db-password")
+    previous = backend_env.get("RAG_BACKEND_DB_DSN") if BACKEND_ENV.is_file() else None
     management_secret = secret("management-client.secret")
     hawki_secret = secret("hawki-client.secret")
     certificate_material(private)
-    signing = key(private / "signing.pem")
-    public = jwt.algorithms.RSAAlgorithm.to_jwk(signing.public_key(), as_dict=True)
-    public.update(kid=KID, alg="RS256", use="sig")
-    write(private / "jwks.json", json.dumps({"keys": [public]}), 0o644)
+    key(private / "signing.pem")
     scopes = ["rag:query", "rag:ingest", "rag:datasets:manage"]
     config = {
         "issuer": ISSUER,
@@ -240,75 +300,23 @@ def main():
     }
     write(private / "issuer.json", json.dumps(config))
     values = {
-        "RAG_BACKEND_DB_DSN": "postgresql+psycopg://hawki_backend_app:"
-        + quote(runtime_password, safe="")
-        + "@postgres:5432/"
-        + quote(base["POSTGRES_DB"], safe=""),
+        "RAG_BACKEND_DB_DSN": runtime_dsn(base, previous),
         "RAG_BACKEND_AUTH_ISSUER": ISSUER,
-        "RAG_BACKEND_AUTH_AUDIENCE": "hawki-backend",
+        "RAG_BACKEND_AUTH_AUDIENCE": config["audience"],
         "RAG_BACKEND_AUTH_JWKS_URL": ISSUER + "/jwks.json",
         "RAG_BACKEND_AUTH_CLIENTS": json.dumps(
-            {"rag-management": "service", "hawki-service": "service"},
-            separators=(",", ":"),
+            dict.fromkeys(config["clients"], "service")
         ),
-        "RAG_BACKEND_AUTH_TENANT_CLAIM": "tenant_id",
-        "RAG_BACKEND_AUTH_ALGORITHMS": "RS256",
-        "RAG_BACKEND_AUTH_LEEWAY_SECONDS": "30",
-        "RAG_BACKEND_AUTH_MAX_TOKEN_TTL_SECONDS": "3600",
-        "RAG_BACKEND_AUTH_JWKS_CACHE_TTL_SECONDS": "600",
-        "RAG_BACKEND_AUTH_JWKS_MIN_REFRESH_SECONDS": "60",
-        "RAG_BACKEND_AUTH_JWKS_MAX_STALE_SECONDS": "3600",
-        "RAG_BACKEND_AUTH_JWKS_TIMEOUT_SECONDS": "3",
-        "RAG_BACKEND_AUTH_JWKS_MAX_BYTES": "524288",
         "RAG_BACKEND_READINESS_JWKS_KEY_ID": KID,
-        **model_settings,
-        "RAG_BACKEND_QUERY_RERANKER": base.get(
-            "RAG_BACKEND_QUERY_RERANKER", "external"
-        ),
-        "RAG_BACKEND_QUERY_RERANK_TOP_N": base.get(
-            "RAG_BACKEND_QUERY_RERANK_TOP_N", "20"
-        ),
-        "RAG_BACKEND_TEXT_INGESTION_QDRANT_URL": base["QDRANT_HTTP_URL"],
-        "RAG_BACKEND_TEXT_INGESTION_QDRANT_API_KEY": base.get("QDRANT_API_KEY", ""),
-        "NEO4J_DATABASE": base.get("NEO4J_DATABASE") or "neo4j",
-        "TEMPORAL_CLIENT_IDENTITY": "hawki-rag-python-local",
     }
-    for name in (
-        "RERANKER_API_URL",
-        "RERANKER_API_DIALECT",
-        "RERANKER_MODEL",
-        "RAG_RERANKER_MODEL",
-        "RERANKER_API_KEY",
-    ):
-        if name in base:
-            values[name] = base[name]
     output = (
         "# Ignored local development settings. Never commit or print values.\n"
         + "".join(
             name + "=" + env_value(value) + "\n" for name, value in values.items()
         )
     )
-    write(BACKEND_ENV, output)
-    resolved = docker_json(
-        "compose",
-        "-f",
-        "docker-compose.yml",
-        "-f",
-        "docker-compose.local.yml",
-        "config",
-        "--format",
-        "json",
-    )["services"]["rag_backend"]["environment"]
-    if any(resolved.get(name) != value for name, value in values.items()):
-        raise ValueError(
-            "Resolved backend environment does not match the local configuration"
-        )
+    write(BACKEND_ENV, output + local_reranker_setting(ROOT / env_file) + "\n")
     print("Local material provisioned; values suppressed.")
-    print("Resolved backend runtime DSN: present")
-    print(
-        "Configured backend variable names: "
-        + ", ".join(sorted(name for name in values if name.startswith("RAG_BACKEND_")))
-    )
 
 
 if __name__ == "__main__":

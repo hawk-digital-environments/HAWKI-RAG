@@ -37,6 +37,7 @@ services:
         image: temporalio/auto-setup:1.25.2
         restart: always
         env_file:
+            - ./env/temporal-server.env
             - ./env/temporal.env
         depends_on:
             postgres:
@@ -130,6 +131,9 @@ services:
             - ./env/temporal-client.env
             - ./env/signed-callbacks.env
             - ./env/model-stores.env
+            - ./env/store-credentials.env
+            - ./env/backend-production.env
+            - ./env/converter-client.env
             - ./env/backend.env
         depends_on:
             postgres:
@@ -184,6 +188,7 @@ services:
             - ./env/temporal-client.env
             - ./env/signed-callbacks.env
             - ./env/activity-worker.env
+            - ./env/converter-client.env
             - ./env/converter-worker.env
         depends_on:
             rag_backend:
@@ -203,6 +208,7 @@ services:
             - ./env/signed-callbacks.env
             - ./env/activity-worker.env
             - ./env/model-stores.env
+            - ./env/store-credentials.env
             - ./env/indexer-worker.env
         depends_on:
             rag_backend:

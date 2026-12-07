@@ -126,7 +126,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 WORKDIR /var/www/html
 RUN mkdir -p /home/rawki /app/rag_storage
 COPY docker/python_rag/80-rawki-runtime-permissions.sh /container/custom/entrypoint/80-rawki-runtime-permissions.sh
-RUN chmod 0755 /container/custom/entrypoint/80-rawki-runtime-permissions.sh
+# The base entrypoint logs every environment value, including credential-bearing DSNs.
+RUN chmod 0755 /container/custom/entrypoint/80-rawki-runtime-permissions.sh \
+    && printf '%s\n' 'mask_var() { echo "[redacted]"; }' > /container/entrypoint/util.d/mask-var.sh
 
 FROM runtime-base AS reranker-runtime
 

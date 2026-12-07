@@ -26,12 +26,12 @@ async def health() -> HealthResponse:
 def readiness(
     principal=Depends(require_scopes("rag:datasets:manage")),
 ):
-    """Authenticated, bounded, read-only probes; health remains process liveness."""
+    """Run bounded dependency checks and an explicit synthetic reranking probe."""
     import os
     from fastapi.responses import JSONResponse
     from hawki_backend.readiness import report
 
-    result = report(os.environ, live=True)
+    result = report(os.environ, live=True, reranking_inference=True)
     return JSONResponse(result, status_code=200 if result["status"] == "PASS" else 503)
 
 

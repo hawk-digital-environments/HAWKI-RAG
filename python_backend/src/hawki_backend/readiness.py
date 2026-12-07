@@ -92,18 +92,27 @@ def verify_privileges(connection, env):
         is not False
     ):
         raise ValueError("Runtime schema DDL privilege forbidden")
-    for table, privileges in required_tables(env).items():
-        for privilege in sorted(privileges):
-            if (
-                connection.execute(
-                    sa.text(
-                        "SELECT has_table_privilege(current_user,:table,:privilege)"
-                    ),
-                    {"table": table.fullname, "privilege": privilege},
-                ).scalar_one()
-                is not True
-            ):
-                raise ValueError("Required runtime table privilege unavailable")
+    tables = required_tables(env)
+    grants = [
+        (table.fullname, privilege)
+        for table, privileges in tables.items()
+        for privilege in sorted(privileges)
+    ]
+    if not connection.execute(
+        sa.text(
+            "SELECT bool_and(has_table_privilege(current_user, name, privilege)) "
+            "FROM unnest(:tables, :privileges) AS grants(name, privilege)"
+        ).bindparams(
+            sa.bindparam("tables", type_=sa.ARRAY(sa.Text)),
+            sa.bindparam("privileges", type_=sa.ARRAY(sa.Text)),
+        ),
+        {
+            "tables": [name for name, _ in grants],
+            "privileges": [item for _, item in grants],
+        },
+    ).scalar_one():
+        raise ValueError("Required runtime table privilege unavailable")
+    for table in tables:
         for column in table.columns:
             # These schemas currently use application-owned string identities.
             # Inspect serial/identity sequences when a numeric autoincrement is added.
@@ -164,6 +173,28 @@ def verify_privileges(connection, env):
             raise ValueError("Runtime advisory-lock function unavailable")
 
 
+def verify_historical_isolation(connection, role: str | None = None) -> None:
+    """Refuse historical table access, including column grants and assumable owners."""
+    if connection.execute(
+        sa.text(
+            """
+            SELECT EXISTS (
+                SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+                CROSS JOIN (SELECT coalesce(CAST(:role AS name), current_user) AS login) r
+                WHERE n.nspname='public' AND c.relkind IN ('r','p','v','m','f','S')
+                AND (pg_has_role(r.login, c.relowner, 'MEMBER') OR CASE
+                    WHEN c.relkind='S' THEN has_sequence_privilege(r.login,c.oid,'USAGE,SELECT,UPDATE')
+                    ELSE has_table_privilege(r.login,c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER,REFERENCES')
+                         OR has_any_column_privilege(r.login,c.oid,'SELECT,INSERT,UPDATE,REFERENCES')
+                END)
+            )
+            """
+        ),
+        {"role": role},
+    ).scalar_one():
+        raise ValueError("Runtime role has historical public access")
+
+
 def check_database(env: Mapping[str, str]) -> None:
     engine = build_engine(load_database_settings(env))
     try:
@@ -180,20 +211,15 @@ def check_database(env: Mapping[str, str]) -> None:
                 raise ValueError("Schema revision is not current")
             if connection.execute(
                 sa.text(
-                    "SELECT rolsuper OR rolcreatedb OR rolcreaterole FROM pg_roles WHERE rolname=current_user"
+                    "SELECT rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls FROM pg_roles WHERE rolname=current_user"
                 )
             ).scalar_one():
-                raise ValueError("Runtime role is a superuser")
-            if connection.execute(
-                sa.text(
-                    "SELECT EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relkind IN ('r','p','v','m','f') AND has_table_privilege(current_user,c.oid,'SELECT'))"
-                )
-            ).scalar_one():
-                raise ValueError("Runtime role reads historical public tables")
+                raise ValueError("Runtime role has administrative privileges")
+            verify_historical_isolation(connection)
             if (
                 connection.execute(
                     sa.text(
-                        "SELECT EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='hawki_backend' AND pg_has_role(current_user,c.relowner,'USAGE'))"
+                        "SELECT EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='hawki_backend' AND pg_has_role(current_user,c.relowner,'MEMBER'))"
                     )
                 ).scalar_one()
                 is not False
@@ -298,9 +324,8 @@ def _jwks(env: Mapping[str, str]) -> None:
 
     provider = JwksKeyProvider(load_auth_settings(env))
     try:
-        name = "RAG_BACKEND_READINESS_JWKS_KEY_ID"
-        if provider.get_key(env[name], "RS256") is None:
-            raise ValueError("Configured public signing key unavailable")
+        kid = env.get("RAG_BACKEND_READINESS_JWKS_KEY_ID", "").strip()
+        provider.check_signing_keys(kid or None)
     finally:
         provider.close()
 
@@ -522,7 +547,7 @@ def graph_required(env: Mapping[str, str]) -> bool:
         engine.dispose()
 
 
-def _reranker(env):
+def _reranker(env: Mapping[str, str], *, inference: bool = True) -> None:
     mode = env.get("RAG_BACKEND_QUERY_RERANKER", "none").lower().strip()
     if mode in {"none", "cosine"}:
         return
@@ -540,6 +565,8 @@ def _reranker(env):
     documents = ["RAWKI readiness document."]
     reranker = build_document_reranker(env, timeout=5)
     if reranker is not None:
+        if not inference:
+            return
         from hawki_rag_retrieval.adapters.reranker_documents import response_scores
 
         result = reranker.rerank("RAWKI readiness", documents, top_n=len(documents))
@@ -555,6 +582,8 @@ def _reranker(env):
     settings = load_external_reranker_settings(env)
     if not settings.model:
         raise ValueError("External reranker model must be explicit")
+    if not inference:
+        return
     # Deterministic inference only: no user data, callbacks, jobs or persistence.
     response = requests.post(
         settings.url,
@@ -576,12 +605,14 @@ def _reranker(env):
         raise ValueError("External reranker response contract incompatible")
 
 
-def live_checks(env: Mapping[str, str]) -> dict[str, str]:
+def live_checks(
+    env: Mapping[str, str], *, reranking_inference: bool = False
+) -> dict[str, str]:
     probes = {
         "database_schema_role": lambda: check_database(env),
         "jwks": lambda: _jwks(env),
         "query_models": lambda: _models(env),
-        "query_reranker": lambda: _reranker(env),
+        "query_reranker": lambda: _reranker(env, inference=reranking_inference),
     }
     configuration_results = {}
     try:
@@ -622,10 +653,12 @@ def live_checks(env: Mapping[str, str]) -> dict[str, str]:
     return result
 
 
-def report(env: Mapping[str, str], live: bool = False) -> dict[str, Any]:
+def report(
+    env: Mapping[str, str], live: bool = False, *, reranking_inference: bool = False
+) -> dict[str, Any]:
     checks = configuration_checks(env)
     if live:
-        checks.update(live_checks(env))
+        checks.update(live_checks(env, reranking_inference=reranking_inference))
     else:
         checks["runtime_dependencies"] = "NOT EXECUTED"
     return {

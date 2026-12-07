@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections.abc import Mapping, MutableMapping
 import os
-import re
 
 from hawki_indexer_worker.adapters.neo4j_cleanup import clear_lightrag_temp_graph
 from hawki_indexer_worker.adapters.raganything.settings import RagAnythingGraphSettings
@@ -30,14 +29,6 @@ def build_lightrag_neo4j_env(
     neo4j_user = settings.neo4j_user
     neo4j_pwd = settings.neo4j_password
     neo4j_uri = settings.neo4j_uri
-
-    if not neo4j_uri:
-        if settings.neo4j_bolt_url:
-            neo4j_uri = settings.neo4j_bolt_url
-        elif settings.neo4j_http_url:
-            neo4j_uri = re.sub(r"^https?://", "bolt://", settings.neo4j_http_url)
-            neo4j_uri = re.sub(r":7474(?=/|$)", ":7687", neo4j_uri)
-            neo4j_uri = re.sub(r":7473(?=/|$)", ":7687", neo4j_uri)
 
     if neo4j_uri and not str(current_env.get("NEO4J_URI", "")).strip():
         env["NEO4J_URI"] = neo4j_uri

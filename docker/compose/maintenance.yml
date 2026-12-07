@@ -1,0 +1,7 @@
+# Add only for one-off local database maintenance commands.
+services:
+  rag_backend:
+    env_file:
+      - ./docker/env/postgres.env
+    environment:
+      DB_HOST: ${DB_HOST:-postgres}

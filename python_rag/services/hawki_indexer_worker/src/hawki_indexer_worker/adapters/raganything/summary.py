@@ -30,9 +30,7 @@ def build_graph_runtime_summary(
         ),
         "graph_storage": runtime_meta.get("graph_storage", "NetworkXStorage(default)"),
         "neo4j": {
-            "uri": str(settings.neo4j_uri).strip()
-            or str(settings.neo4j_bolt_url).strip()
-            or "",
+            "uri": str(settings.neo4j_uri).strip(),
             "database": str(settings.neo4j_database or "").strip() or "neo4j (default)",
             "user": str(settings.neo4j_username).strip()
             or str(settings.neo4j_user).strip()

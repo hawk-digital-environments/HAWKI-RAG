@@ -13,6 +13,7 @@ from collections.abc import Mapping
 from urllib.parse import quote
 
 import httpx
+from hawki_vector_store.settings import qdrant_settings_from_env
 
 logger = logging.getLogger(__name__)
 
@@ -34,10 +35,8 @@ class QdrantCatalog:
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> QdrantCatalog:
         source = os.environ if env is None else env
-        return cls(
-            source.get("QDRANT_HTTP_URL", "http://qdrant:6333"),
-            source.get("QDRANT_API_KEY", ""),
-        )
+        settings = qdrant_settings_from_env(source)
+        return cls(settings.base_url, settings.api_key or "")
 
     def available_collections(self) -> set[str] | None:
         """Return the exact collection names, or ``None`` when unknown."""

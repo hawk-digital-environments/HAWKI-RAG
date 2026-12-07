@@ -19,7 +19,7 @@ import httpx
 # Direct script execution adds only this file's directory to the import path.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from shared.local_api_client import api_url, service_headers  # noqa: E402
+from shared.local_api_client import api_url, management_auth  # noqa: E402
 
 
 def synthetic_pdf(marker=""):
@@ -224,7 +224,7 @@ def main():
         trust_env=False,
         follow_redirects=False,
         base_url=api_url(),
-        headers=service_headers(),
+        auth=management_auth,
     ) as client:
 
         def request(method, path, **kwargs):

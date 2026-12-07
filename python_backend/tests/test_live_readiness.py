@@ -197,7 +197,7 @@ def test_bad_text_credential_controls_overall_readiness(
         "_storage",
         "_crawler",
     ):
-        monkeypatch.setattr(readiness, name, lambda *_: None)
+        monkeypatch.setattr(readiness, name, lambda *_, **kw: None)
 
     async def temporal(_):
         return None
@@ -234,6 +234,7 @@ def test_text_on_uses_the_actual_runtime_feature_parser(qdrant):
 def test_dataset_catalog_remains_required_without_ingestion(qdrant, fault):
     env = qdrant.env | dict.fromkeys(ENABLE_FLAGS, "false")
     if fault == "destination":
+        env["QDRANT_HOST"] = "healthy"
         env["QDRANT_HTTP_URL"] = "http://broken:6333"
         with pytest.raises(ValueError, match="conflict"):
             readiness.qdrant_consumers(env)
@@ -265,10 +266,8 @@ def test_locking_tables_require_update(table):
         sql = str(statement)
         assert sql.startswith("SELECT")
         allowed = "'CREATE'" not in sql
-        if (
-            params
-            and params.get("table") == "hawki_backend." + table
-            and params.get("privilege") == "UPDATE"
+        if params and ("hawki_backend." + table, "UPDATE") in zip(
+            params.get("tables", ()), params.get("privileges", ()), strict=True
         ):
             allowed = False
         return SimpleNamespace(scalar_one=lambda: allowed)
@@ -349,7 +348,7 @@ def test_vector_only_runtime_omits_down_neo4j_but_unknown_scope_fails(
     ]
     monkeypatch.setattr(readiness, "build_engine", lambda _: engine)
     for name in ("check_database", "_qdrant", "_jwks", "_models", "_reranker"):
-        monkeypatch.setattr(readiness, name, lambda *_: None)
+        monkeypatch.setattr(readiness, name, lambda *_, **kw: None)
     monkeypatch.setattr(
         readiness, "_graph", lambda _: (_ for _ in ()).throw(ConnectionError())
     )
@@ -370,7 +369,7 @@ def test_cutover_keeps_graph_dependency_when_neo4j_is_down(monkeypatch):
         "_storage",
         "_crawler",
     ):
-        monkeypatch.setattr(readiness, name, lambda *_: None)
+        monkeypatch.setattr(readiness, name, lambda *_, **kw: None)
 
     async def temporal(_):
         return None
@@ -478,6 +477,37 @@ def test_local_readiness_checks_serving_backend_without_allocating_model(monkeyp
     readiness._reranker(
         {"RAG_BACKEND_QUERY_RERANKER": "external", "RERANKER_PROVIDER": "local"}
     )
+
+
+@pytest.mark.parametrize("provider", ["cohere", "litellm"])
+def test_routine_reranker_readiness_does_not_send_inference(monkeypatch, provider):
+    from hawki_reranking.litellm_reranker import litellm
+
+    def unexpected_inference(*args, **kwargs):
+        pytest.fail("Routine readiness submitted a reranking request")
+
+    monkeypatch.setattr(requests, "post", unexpected_inference)
+    monkeypatch.setattr(litellm, "rerank", unexpected_inference)
+    readiness._reranker(
+        {
+            "RAG_BACKEND_QUERY_RERANKER": "external",
+            "RERANKER_PROVIDER": provider,
+            "RERANKER_MODEL": "cohere/rerank-v3.5",
+            "RERANKER_API_URL": "https://reranker.test/v1/rerank",
+        },
+        inference=False,
+    )
+
+
+def test_authenticated_readiness_handler_requests_inference(monkeypatch):
+    from hawki_backend.api.v1.health import readiness as check_readiness
+
+    def report(_env, *, live, reranking_inference):
+        assert live and reranking_inference
+        return {"status": "PASS"}
+
+    monkeypatch.setattr(readiness, "report", report)
+    assert check_readiness().status_code == 200
 
 
 @pytest.mark.parametrize("fault", ["valid", "key", "model"])

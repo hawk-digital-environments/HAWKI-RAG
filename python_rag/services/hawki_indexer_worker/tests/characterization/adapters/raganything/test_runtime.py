@@ -437,3 +437,17 @@ class RagAnythingRuntimeCharacterizationTests(unittest.TestCase):
         self.assertEqual(applied["NEO4J_DATABASE"], "base-db")
         self.assertEqual(applied["NEO4J_USERNAME"], "neo4j-user")
         self.assertNotIn("NEO4J_URI", applied)
+
+
+def test_canonical_graph_uri_preserves_database_and_http_precedence(monkeypatch):
+    from hawki_indexer_worker.adapters.raganything.settings import (
+        load_raganything_graph_settings,
+    )
+
+    monkeypatch.setenv("NEO4J_URI", "neo4j+s://graph.example:7443")
+    monkeypatch.setenv("NEO4J_BOLT_URL", "bolt://old.example:7687")
+    monkeypatch.setenv("NEO4J_HTTP_URL", "https://browser.example")
+    monkeypatch.setenv("NEO4J_DATABASE", "datasetgraph")
+    settings = load_raganything_graph_settings()
+    assert settings.neo4j_uri == "neo4j+s://graph.example:7443"
+    assert settings.neo4j_database == "datasetgraph"

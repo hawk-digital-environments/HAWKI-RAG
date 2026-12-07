@@ -138,7 +138,7 @@ def test_readiness_masks_secrets_and_does_not_replace_liveness(monkeypatch):
 
 
 def test_worker_callback_secret_and_url_must_agree():
-    path = Path(__file__).resolve().parents[1] / "scripts/check_readiness.py"
+    path = Path(__file__).resolve().parents[2] / "scripts/deployment/check_readiness.py"
     spec = importlib.util.spec_from_file_location("rawki_readiness_check", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -211,7 +211,7 @@ def test_write_privilege_missing_fails_without_mutation(missing):
         value = True
         if "CREATE" in sql:
             value = False
-        elif params and params.get("privilege") == missing:
+        elif params and missing in params.get("privileges", ()):
             value = False
         elif missing == "USAGE" and "schema_privilege" in sql:
             value = False
@@ -249,7 +249,7 @@ def test_disabled_features_have_no_tables_or_network_requirements(monkeypatch):
         "_models",
         "_reranker",
     ):
-        monkeypatch.setattr(readiness, name, lambda *_, n=name: probes.append(n))
+        monkeypatch.setattr(readiness, name, lambda *_, n=name, **kw: probes.append(n))
     for name in ("_control", "_crawler", "_storage"):
         monkeypatch.setattr(
             readiness, name, lambda _: pytest.fail("Disabled dependency called")
@@ -330,7 +330,7 @@ def test_qdrant_conflicting_runtime_destinations_refuse_before_probe(monkeypatch
 def test_component_results_preserve_application_failure(monkeypatch, value):
     from types import SimpleNamespace
 
-    path = Path(__file__).resolve().parents[1] / "scripts/check_readiness.py"
+    path = Path(__file__).resolve().parents[2] / "scripts/deployment/check_readiness.py"
     spec = importlib.util.spec_from_file_location("cutover_aggregation", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -341,6 +341,11 @@ def test_component_results_preserve_application_failure(monkeypatch, value):
         "Config": {"Labels": {"com.docker.compose.project": "test"}},
     }
     monkeypatch.setattr(module, "inspect", lambda _: (container, env))
+    monkeypatch.setattr(
+        module,
+        "project_workers",
+        lambda _, names: [(name, (container, env)) for name in names],
+    )
     monkeypatch.setattr(module, "configuration_checks", lambda *_: {"auth": value})
     families = dict.fromkeys(
         [
@@ -446,26 +451,31 @@ def test_current_template_requires_services_without_migration_selectors():
     root = Path(__file__).resolve().parents[2]
     template = dict(
         line.split("=", 1)
-        for line in (root / ".env.example").read_text().splitlines()
-        if line and not line.startswith("#")
+        for line in (root / "_docker_production/env/backend.env")
+        .read_text()
+        .splitlines()
+        if "=" in line and not line.startswith("#")
     )
     assert all(
         template[name] == "true"
         for name in ENABLE_FLAGS
         if name != "RAG_BACKEND_URL_INGESTION_ENABLED"
     )
-    assert template["RAG_BACKEND_URL_INGESTION_ENABLED"] == "false"
+    assert (
+        template["RAG_BACKEND_URL_INGESTION_ENABLED"]
+        == "${RAG_BACKEND_URL_INGESTION_ENABLED:-false}"
+    )
     assert template["RAG_BACKEND_QUERY_DATASET_SOURCE"] == "database"
     assert "RAG_BACKEND_QUERY_DATASETS" not in template
     assert template["RAG_BACKEND_SERVICE_ONLY"] == "true"
-    assert set(json.loads(template["RAG_BACKEND_AUTH_CLIENTS"]).values()) == {
-        "service"
-    }
-    assert template["RAG_BACKEND_DB_DSN"].startswith("postgresql+psycopg://")
+    production = (root / "_docker_production/env/backend-production.env").read_text()
+    assert "RAG_BACKEND_AUTH_CLIENTS=${RAG_BACKEND_AUTH_CLIENTS:?" in production
+    # Local provisioning generates the restricted login's DSN.
+    assert "RAG_BACKEND_DB_DSN" not in template
     assert template["RAG_BACKEND_DATASET_CLEANUP_ENABLED"] == "false"
     assert not any(name.startswith("RAG_QUERY_BFF_") for name in template)
     assert not any(name.endswith("_BACKEND") for name in template)
-    compose = (root / "docker-compose.yml").read_text()
+    compose = (root / "docker/compose/runtime.yml").read_text()
     assert "hawki_backend.readiness" in compose
     image = (root / "python_backend/Dockerfile").read_text()
     assert "COPY python_backend/alembic" not in image

@@ -27,6 +27,7 @@ from hawki_backend.auth.models import PrincipalKind
 
 _PREFIX = "RAG_BACKEND_AUTH_"
 _DB_PREFIX = "RAG_BACKEND_DB_"
+LOCAL_ISSUER = "https://rawki-local-auth:8443"
 
 _ALLOWED_ALGORITHMS = frozenset({"RS256", "PS256", "ES256"})
 _TENANT_CLAIM_PATTERN = re.compile(r"^[A-Za-z_][A-Za-z0-9_.:-]{0,63}$")
@@ -192,10 +193,26 @@ def load_auth_settings(environ: Mapping[str, str] | None = None) -> AuthSettings
     if not present:
         return None
     _reject_unknown_names(present)
+    issuer = _required_text(source, "ISSUER")
+    jwks = _jwks_url(source)
+    try:
+        hosts = {
+            (urlsplit(url).hostname or "").lower().rstrip(".") for url in (issuer, jwks)
+        }
+    except ValueError as exc:
+        raise AuthConfigurationError("Invalid service identity URL") from exc
+    if hosts & {"rawki-local-auth", "rawki_local_auth"} and (
+        issuer != LOCAL_ISSUER
+        or jwks != issuer + "/jwks.json"
+        or source.get("SSL_CERT_FILE") != "/opt/rawki-trust/ca-bundle.pem"
+    ):
+        raise AuthConfigurationError(
+            "Local issuer requires the development trust bundle"
+        )
     return AuthSettings(
-        issuer=_required_text(source, "ISSUER"),
+        issuer=issuer,
         audience=_required_text(source, "AUDIENCE"),
-        jwks_url=_jwks_url(source),
+        jwks_url=jwks,
         clients=_clients(source),
         algorithms=_algorithms(source),
         tenant_claim=_tenant_claim(source),

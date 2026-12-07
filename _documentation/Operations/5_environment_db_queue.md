@@ -1,9 +1,27 @@
 # Environment & Configuration
 
-Use `.env.example`, `python_backend/.env.example`, or
-`_docker_production/.env.example` for the deployment in use. Store runtime
-credentials in operator-managed environment files or secret mounts. See
-[deployment](python_runtime.md) for startup and schema prerequisites.
+The [shared operator template](../../_docker_production/.env.example) is available as `.env.example` at the repository root and in the standalone production bundle. The [inventory](../Reference/environment_inventory.md) lists advanced settings, defaults and owners. The backend's own example illustrates standalone FastAPI injection.
+
+### Start a workstation or server
+
+- Run `make up` for disposable local services, or `make up WITH_OLLAMA=0` for an external model endpoint. A fresh workstation can leave every template line commented. The launcher reuses its generated identity, restricted database login and callback credential. Local PostgreSQL and Neo4j default to `change_me`.
+- For a server, set the release and backend image, admin database password, restricted runtime DSN, Neo4j password, callback secret, converter token, issuer, JWKS endpoint, client registry, readiness key ID and query model registry. Supply reachable endpoints, model IDs and provider credentials for the selected integrations. Keep installed database names, roles, volumes, queue identities and tenant grants. Run the existing guarded migration with the migration role before deployment.
+- To use an external gateway, set `LITELLM_API_URL`, its bearer key when required, the embedding provider/model for new datasets and the query/vision registry. Optional reranking can use its own SDK provider, remote gateway or local model. [Reranking](#reranking)
+- Enable URL ingestion with `RAG_BACKEND_URL_INGESTION_ENABLED` and set `EXTERNAL_SCRAPER_URL` plus its optional token on the worker. The saved-task catalog can use a separate `CUSTOM_CRAWLER_TASK_UI_URL`. For conversion, set `EXTERNAL_CONVERTER_URL` and the credential accepted by that endpoint. [Crawler operations](external_crawler_import.md)
+
+### Precedence and compatibility
+
+Compose interpolates the selected project file and shell overrides into each service's named inputs. An exported value takes precedence in interpolation. Later service files apply local identity material, queue names and deployment-specific defaults. The optional scraper worker file applies to that worker alone. Production addon fragments load after the base project file. Keep service-only authentication, schema checks and database-backed grants enforced. The one-off local maintenance overlay supplies the privileged database connection for bootstrap and archival.
+
+| Canonical input | Retained compatibility |
+| --- | --- |
+| `EXTERNAL_SCRAPER_URL`, `EXTERNAL_SCRAPER_TOKEN` | The worker falls back to `CUSTOM_CRAWLER_URL` and `CUSTOM_CRAWLER_API_KEY`. The CLI accepts the older URL and uses only its explicitly configured canonical bearer token. |
+| `EXTERNAL_CONVERTER_URL` | The converter worker and deployment adapters accept `FILE_CONVERTER_BASE_URL` when the canonical URL is absent. |
+| `NEO4J_URI` | The graph adapter accepts `NEO4J_BOLT_URL` as a fallback. `NEO4J_HTTP_URL` remains available for HTTP. Preserve `NEO4J_DATABASE` separately. |
+| `QDRANT_HTTP_URL` | The vector-store settings owner accepts the old scheme, host and port when needed. When both forms are supplied, they must agree. Keep the server API key, query key and any scoped direct-text key separate. The production Qdrant image accepts its server key through its service adapter. Existing local server overrides remain at the Qdrant service boundary. |
+| `RAG_TEMPORAL_SHARED_ROOT`, `QDRANT_HTTP_URL` | Direct-text ingestion inherits the common settings. Its two prefixed root/URL overrides remain available to standalone callers. Shipped readiness checks destination agreement. |
+
+Remove the compatibility fallbacks only after operator overlays and standalone callers have adopted canonical inputs. Use the existing mode explicitly when changing reranking. Fresh local installations default to `none`. Provisioning preserves the older implicit `external` fallback for upgraded custom local project files. Production defaults to `external`. Keep the existing provider and dataset embedding model assignments when changing deployment configuration.
 
 ## Runtime options and system configuration
 

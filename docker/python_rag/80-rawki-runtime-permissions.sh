@@ -1,5 +1,11 @@
 #!/bin/bash
 
+# Preserve host-only permissions on the bind-mounted local issuer trust bundle.
+if [ -f /run/rawki-trust/ca-bundle.pem ]; then
+    install -d /opt/rawki-trust &&
+        install -m 0400 -o www-data /run/rawki-trust/ca-bundle.pem /opt/rawki-trust/ca-bundle.pem || exit 1
+fi
+
 shared_gid="${PIPELINE_SHARED_STORAGE_GID:-}"
 
 if [ -n "$shared_gid" ]; then

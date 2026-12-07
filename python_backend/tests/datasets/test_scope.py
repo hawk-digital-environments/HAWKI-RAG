@@ -214,6 +214,33 @@ def test_database_mode_requires_the_model_registry(monkeypatch) -> None:
         )
 
 
+@pytest.mark.parametrize(
+    "provider,model,expected",
+    [
+        ("ollama", "", "local-embed"),
+        ("litellm", "external-embed", "external-embed"),
+        ("litellm", "", None),
+    ],
+)
+def test_local_embedding_defaults_preserve_explicit_models(
+    monkeypatch, provider, model, expected
+):
+    monkeypatch.setenv("RAG_BACKEND_QUERY_DATASET_SOURCE", "database")
+    monkeypatch.setenv("RAG_BACKEND_QUERY_MODELS", MODELS)
+    monkeypatch.setenv("RAG_BACKEND_DATASET_EMBEDDING_PROVIDER", provider)
+    monkeypatch.setenv("RAG_BACKEND_DATASET_EMBEDDING_MODEL", model)
+    monkeypatch.setenv("OLLAMA_EMBED_MODEL", "local-embed")
+    settings = DatabaseSettings("postgresql+psycopg://user@host/db")
+    authenticator = FakeAuthenticator(service_principal())
+    if expected is None:
+        with pytest.raises(ValueError, match="embedding model is not valid"):
+            create_app(authenticator=authenticator, database_settings=settings)
+    else:
+        app = create_app(authenticator=authenticator, database_settings=settings)
+        assert app.state.dataset_service.embedding_provider == provider
+        assert app.state.dataset_service.embedding_model == expected
+
+
 def test_store_unavailability_never_becomes_a_scope_denial() -> None:
     store = FakeDatasetStore()
     store.unavailable = True

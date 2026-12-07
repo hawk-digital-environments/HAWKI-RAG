@@ -12,7 +12,6 @@ ENABLE_FLAGS = (
     "RAG_BACKEND_URL_INGESTION_ENABLED",
     "RAG_BACKEND_TEXT_INGESTION_ENABLED",
     "RAG_BACKEND_MANAGED_DOCUMENTS_ENABLED",
-    "RAG_TEMPORAL_ENABLED",
 )
 REQUIRED_REVISION = "0009"
 
@@ -74,9 +73,7 @@ def configuration_checks(env: Mapping[str, str]) -> dict[str, str]:
     try:
         checks["callback_replay_window"] = (
             "PASS"
-            if 1
-            <= int(env.get("RAG_WORKER_CALLBACK_MAX_AGE_SECONDS", "0"))
-            <= 3600
+            if 1 <= int(env.get("RAG_WORKER_CALLBACK_MAX_AGE_SECONDS", "0")) <= 3600
             else "FAIL"
         )
     except ValueError:
@@ -106,7 +103,7 @@ def configuration_checks(env: Mapping[str, str]) -> dict[str, str]:
         )
     except Exception:
         checks["service_clients"] = "FAIL"
-    if not any(enabled(env, name) for name in ENABLE_FLAGS[:4]):
+    if not any(enabled(env, name) for name in ENABLE_FLAGS):
         for key in (
             "callback_secret",
             "callback_replay_window",

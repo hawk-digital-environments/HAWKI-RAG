@@ -30,9 +30,6 @@ def issuer(tmp_path, monkeypatch):
             serialization.NoEncryption(),
         )
     )
-    public = jwt.algorithms.RSAAlgorithm.to_jwk(key.public_key(), as_dict=True)
-    public.update(kid="test-key", alg="RS256", use="sig")
-    (tmp_path / "jwks.json").write_text(json.dumps({"keys": [public]}))
     (tmp_path / "issuer.json").write_text(
         json.dumps(
             {
@@ -49,8 +46,7 @@ def issuer(tmp_path, monkeypatch):
             }
         )
     )
-    monkeypatch.setenv("RAWKI_LOCAL_AUTH_ENABLED", "true")
-    monkeypatch.setenv("RAWKI_LOCAL_AUTH_DIRECTORY", str(tmp_path))
+    monkeypatch.setattr(module, "MATERIAL", tmp_path)
     return key
 
 
@@ -73,6 +69,12 @@ def test_service_token_has_exact_issuer_audience_client_tenant_and_lifetime(issu
         data={"grant_type": "client_credentials", "scope": "rag:query"},
     )
     assert response.status_code == 200
+    [published] = request("GET", "/jwks.json").json()["keys"]
+    assert set(published) == {"kid", "use", "alg", "kty", "n", "e", "key_ops"}
+    assert (
+        jwt.PyJWK(published).key.public_numbers()
+        == issuer.public_key().public_numbers()
+    )
     claims = jwt.decode(
         response.json()["access_token"],
         issuer.public_key(),
@@ -127,7 +129,9 @@ def test_browser_operator_cannot_obtain_a_service_token(issuer):
     assert response.status_code == 401
 
 
-def test_helper_must_be_explicitly_enabled(issuer, monkeypatch):
-    monkeypatch.delenv("RAWKI_LOCAL_AUTH_ENABLED")
-    with pytest.raises(RuntimeError, match="explicitly enabled"):
+def test_local_issuer_refuses_other_issuer_material(issuer):
+    path = module.MATERIAL / "issuer.json"
+    config = json.loads(path.read_text())
+    path.write_text(json.dumps({**config, "issuer": "https://other.invalid"}))
+    with pytest.raises(RuntimeError, match="local development issuer"):
         request("GET", "/health")

@@ -7,6 +7,32 @@ import os
 from pathlib import Path
 
 from fastapi import HTTPException
+from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
+
+from .persistence.engine import build_engine
+from .settings import DatabaseConfigurationError, load_database_settings
+
+PUBLIC_RELATIONS = """SELECT 1 FROM pg_class WHERE relnamespace='public'::regnamespace
+    AND relkind IN ('r','p','v','m','f','S')"""
+EMPTY_DATABASE = """SELECT NOT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname NOT IN
+    ('public','information_schema') AND nspname !~ '^pg_') AND NOT EXISTS (
+    SELECT 1 FROM pg_depend WHERE refclassid='pg_namespace'::regclass AND refobjid='public'::regnamespace)"""
+INSTALLATION_MARKER = Path("/shared/.rawki-installation")
+
+
+def read_installation_marker(path: Path) -> tuple[str, str]:
+    """Read the installation identity and any required historical record digest."""
+    if path.is_symlink():
+        raise ValueError("Invalid installation marker")
+    with path.open(encoding="ascii") as marker:
+        value = marker.read(98)
+    identity, separator, digest = value.partition(":")
+    if len(identity) != 32 or (separator and len(digest) != 64):
+        raise ValueError("Invalid installation marker")
+    if any(char not in "0123456789abcdef" for char in identity + digest):
+        raise ValueError("Invalid installation marker")
+    return identity, digest
 
 
 def validate_record(record: dict) -> None:
@@ -60,11 +86,41 @@ def require_unreserved(identifiers: Mapping[str, object]) -> None:
     configured = os.environ.get("RAG_BACKEND_HISTORICAL_ARCHIVE_ROOT")
     if not configured:
         return
+    default_root = INSTALLATION_MARKER.with_name(".historical-orphans")
     try:
         root = Path(configured)
-        if not root.is_absolute() or not root.is_dir():
+        try:
+            identity, required_digest = read_installation_marker(INSTALLATION_MARKER)
+        except FileNotFoundError:
+            identity, required_digest = "", ""
+        try:
+            root.lstat()
+        except FileNotFoundError:
+            if root != default_root or not identity or required_digest:
+                raise ValueError("Missing historical archive") from None
+            # A normal empty installation can lack an archive only while its
+            # migration-role attestation and empty public schema still agree.
+            engine = build_engine(load_database_settings())
+            try:
+                with engine.connect() as connection:
+                    if (
+                        connection.scalar(
+                            text(
+                                "SELECT obj_description('hawki_backend'::regnamespace, 'pg_namespace') = :identity "
+                                f"AND NOT EXISTS ({PUBLIC_RELATIONS})"
+                            ),
+                            {"identity": "rawki-fresh:" + identity},
+                        )
+                        is True
+                    ):
+                        return
+            finally:
+                engine.dispose()
+            raise ValueError("Unverified installation") from None
+        if not root.is_absolute() or root.is_symlink() or not root.is_dir():
             raise ValueError("Archive storage is unavailable")
         records = []
+        required_record_found = not required_digest
         for path in sorted(root.glob("*.json")):
             if path.is_symlink():
                 raise ValueError("Archive link refused")
@@ -74,9 +130,19 @@ def require_unreserved(identifiers: Mapping[str, object]) -> None:
             record = json.loads(raw)
             validate_record(record)
             records.append(record)
+            required_record_found |= path.stem == required_digest
+        if not required_record_found:
+            raise ValueError("Required historical ownership record is missing")
         if not records:
             raise ValueError("Configured archive has no evidence records")
-    except (OSError, ValueError, TypeError, AttributeError):
+    except (
+        OSError,
+        ValueError,
+        TypeError,
+        AttributeError,
+        DatabaseConfigurationError,
+        SQLAlchemyError,
+    ):
         raise HTTPException(503, "historical_archive_unavailable") from None
     for record in records:
         for kind, values in record["reserved_identifiers"].items():

@@ -34,7 +34,7 @@ from crawler_contract import (
 # Direct script execution adds only this file's directory to the import path.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from shared.local_api_client import api_url, service_headers  # noqa: E402
+from shared.local_api_client import ServiceTokenError, api_url, service_headers  # noqa: E402
 
 STATE = Path(__file__).resolve().parents[2] / ".local-runtime" / "crawler-imports"
 
@@ -218,7 +218,10 @@ class Destination:
             self.check_existing_query_grant = False
 
     def headers(self) -> dict:
-        headers = service_headers()
+        try:
+            headers = service_headers("ingest")
+        except ServiceTokenError as exc:
+            raise ImportFailure(str(exc)) from None
         try:
             jwt = headers["Authorization"].split()[1].split(".")[1]
             claims = json.loads(base64.urlsafe_b64decode(jwt + "=" * (-len(jwt) % 4)))

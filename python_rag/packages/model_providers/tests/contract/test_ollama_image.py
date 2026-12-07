@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-import re
+import yaml
 
 
 PYTHON_ROOT = next(
@@ -13,41 +13,25 @@ PYTHON_ROOT = next(
 )
 REPOSITORY_ROOT = PYTHON_ROOT.parent
 BASE_COMPOSE_FILE = REPOSITORY_ROOT / "docker-compose.yml"
-GPU_COMPOSE_FILE = REPOSITORY_ROOT / "docker-compose-gpu-override.yml"
-
-
-def _service_block(compose_file: Path, service_name: str) -> str:
-    compose = compose_file.read_text(encoding="utf-8")
-    match = re.search(
-        rf"(?ms)^  {re.escape(service_name)}:\n"
-        r"(?P<body>.*?)(?=^  [a-zA-Z0-9_-]+:\n|^volumes:\n|^networks:\n|\Z)",
-        compose,
-    )
-    assert match is not None, service_name
-
-    return match.group("body")
+GPU_OVERRIDE = REPOSITORY_ROOT / "docker-compose-gpu-override.yml"
+COMMON = REPOSITORY_ROOT / "docker/compose/runtime.yml"
 
 
 def test_gpu_ollama_uses_the_pinned_official_image_without_a_source_build() -> None:
-    base_ollama = _service_block(BASE_COMPOSE_FILE, "ollama")
-    gpu_ollama = _service_block(GPU_COMPOSE_FILE, "ollama")
-
-    assert "image: ollama/ollama:0.32.1" in base_ollama
-    assert "build:" not in gpu_ollama
-    assert "image:" not in gpu_ollama
-    assert "pull_policy:" not in gpu_ollama
-    assert "docker/ollama.Dockerfile" not in gpu_ollama
-
-
-def test_gpu_ollama_only_adds_nvidia_device_access() -> None:
-    gpu_ollama = _service_block(GPU_COMPOSE_FILE, "ollama")
-
-    assert "driver: nvidia" in gpu_ollama
-    assert "capabilities: [ gpu ]" in gpu_ollama
-    for obsolete_setting in (
-        "OLLAMA_NUM_GPU",
-        "OLLAMA_GPU_LAYERS",
-        "OLLAMA_LLM_LIBRARY",
-        "OLLAMA_MMAP",
-    ):
-        assert obsolete_setting not in gpu_ollama
+    base = yaml.safe_load(BASE_COMPOSE_FILE.read_text())["services"]["ollama"]
+    gpu = yaml.safe_load(COMMON.read_text())["services"]["gpu_ollama"]
+    assert base["image"] == "ollama/ollama:0.32.1"
+    override = yaml.safe_load(GPU_OVERRIDE.read_text())["services"]["ollama"]
+    assert base["extends"]["service"] == "ollama"
+    assert override["extends"]["service"] == "gpu_ollama"
+    assert base["profiles"] == ["ollama"]
+    assert "image" not in override
+    assert "build" not in override
+    assert "entrypoint" not in base
+    assert override["entrypoint"] == ["/usr/local/bin/gpu_guard.sh", "ollama"]
+    assert "build" not in base
+    assert set(gpu) == {"extends", "deploy"}
+    assert gpu["extends"] == {"service": "ollama"}
+    assert gpu["deploy"]["resources"]["reservations"]["devices"] == [
+        {"driver": "nvidia", "count": 1, "capabilities": ["gpu"]}
+    ]

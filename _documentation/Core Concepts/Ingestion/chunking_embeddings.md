@@ -112,7 +112,7 @@ retain their recorded settings.
 |---|---|
 | `CHUNK_SIZE`, `CHUNK_OVERLAP_SIZE` | Recreate the backend to apply the settings to new managed workflow inputs. Rebuild affected vectors and consider rebuilding graph facts. |
 | Dataset embedding provider/model or vector dimension | Create a compatible target and re-ingest before switching consumers. Deployment defaults apply to new datasets. |
-| `QDRANT_DISTANCE` / collection distance metric | Use a collection configured for the intended metric and reindex |
+| Collection distance metric | Use a collection configured for the intended metric and reindex |
 | `INGEST_BATCH_SIZE` | Recreate the backend to apply the setting to new managed workflow inputs. Existing vectors remain valid. |
 
 See [Runtime options and system configuration](../../Operations/5_environment_db_queue.md#runtime-options-and-system-configuration)

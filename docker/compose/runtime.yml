@@ -1,0 +1,129 @@
+# Source runtime defaults inherited by the root Compose files.
+x-activity: &activity
+  volumes: [shared_storage:/shared]
+  stop_grace_period: 15s
+
+x-nvidia: &nvidia
+  resources:
+    reservations:
+      devices: [{driver: nvidia, count: 1, capabilities: [gpu]}]
+
+services:
+  postgres:
+    image: postgres:16
+    container_name: hawki_rag_postgres
+    restart: always
+    healthcheck:
+      test: ["CMD-SHELL", 'pg_isready -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"']
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 15s
+    logging:
+      options: {max-size: 128m, max-file: "3"}
+
+  temporal:
+    image: temporalio/auto-setup:1.25.2
+    container_name: temporal
+    env_file: [../../_docker_production/env/temporal-server.env]
+    depends_on:
+      postgres: {condition: service_healthy}
+
+  qdrant:
+    container_name: hawki_qdrant
+    volumes: [qdrant_data:/qdrant/storage]
+
+  neo4j:
+    image: neo4j:5.22
+    container_name: neo4j
+    volumes: [neo4j_data:/data]
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://127.0.0.1:7474/browser"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+
+  rag_backend:
+    env_file: [../../_docker_production/env/temporal-client.env, ../../_docker_production/env/model-stores.env]
+    container_name: rag_backend
+    volumes: [shared_storage:/shared]
+    depends_on:
+      postgres: {condition: service_healthy}
+      qdrant: {condition: service_healthy}
+      neo4j: {condition: service_healthy}
+    restart: unless-stopped
+    stop_grace_period: 40s
+    healthcheck:
+      test: ["CMD", "python", "-m", "hawki_backend.readiness", "--live"]
+      interval: 15s
+      timeout: 45s
+      retries: 10
+      start_period: 20s
+
+  workflow_worker:
+    env_file: [../../_docker_production/env/temporal-client.env, ../../_docker_production/env/workflow-worker.env]
+    stop_grace_period: 15s
+    depends_on:
+      temporal: {condition: service_started}
+
+  scraper_worker:
+    env_file: [../../_docker_production/env/temporal-client.env, ../../_docker_production/env/scraper-worker.env]
+    <<: *activity
+    depends_on:
+      temporal: {condition: service_started}
+      # URL readiness sends the contract probe through this worker.
+      rag_backend: {condition: service_started}
+
+  converter_worker:
+    env_file: [../../_docker_production/env/temporal-client.env, ../../_docker_production/env/converter-worker.env]
+    <<: *activity
+    depends_on:
+      temporal: {condition: service_started}
+      rag_backend: {condition: service_healthy}
+
+  indexer_worker:
+    env_file: [../../_docker_production/env/temporal-client.env, ../../_docker_production/env/model-stores.env, ../../_docker_production/env/indexer-worker.env]
+    <<: *activity
+    depends_on:
+      temporal: {condition: service_started}
+      rag_backend: {condition: service_healthy}
+      qdrant: {condition: service_started}
+      neo4j: {condition: service_started}
+
+  rag_reranker:
+    container_name: rag_reranker
+    stop_grace_period: 40s
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1/health', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+
+  ollama:
+    container_name: hawki_ollama
+    command: ["serve"]
+
+  gpu_indexer_worker:
+    extends: {service: indexer_worker}
+    deploy: *nvidia
+
+  gpu_rag_reranker:
+    extends: {service: rag_reranker}
+    deploy: *nvidia
+
+  gpu_rag_backend:
+    extends: {service: rag_backend}
+    deploy: *nvidia
+
+  # The source override reserves a device only for the CUDA backend extra.
+  source_backend_local-reranker-cpu:
+    extends: {service: rag_backend}
+
+  source_backend_local-reranker-gpu:
+    extends: {service: gpu_rag_backend}
+
+  gpu_ollama:
+    extends: {service: ollama}
+    deploy: *nvidia
