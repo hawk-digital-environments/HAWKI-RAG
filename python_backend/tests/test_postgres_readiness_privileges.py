@@ -23,9 +23,7 @@ from test_readiness import environment
 def pg():
     name = os.environ.get("RAG_EPOCH15C_PG_CONTAINER")
     if not name:
-        pytest.skip(
-            "Set RAG_EPOCH15C_PG_CONTAINER to the isolated PostgreSQL fixture"
-        )
+        pytest.skip("Set RAG_EPOCH15C_PG_CONTAINER to the isolated PostgreSQL fixture")
     assert name.startswith("rawki-epoch15c-test-")
     result = subprocess.run(
         ["docker", "inspect", name],

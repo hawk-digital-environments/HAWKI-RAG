@@ -389,9 +389,7 @@ def other_tasks(service, principal):
 def task(service, principal, task_id):
     owner = classify(service.repository, {"task_id": task_id})
     if owner == "url":
-        row, _ = service.repository.task(
-            principal.tenant_id, task_id, include_generations=False
-        )
+        row = service.repository.task_row(principal.tenant_id, task_id)
         service.authorize(principal, row["dataset_id"])
         if (row.get("task_command") or {}).get("state") == "deleted":
             raise UrlIngestionError(404, "URL task was deleted.")

@@ -1,7 +1,6 @@
 """Actual PostgreSQL correctness: no concurrency claims are based on SQLite."""
 
 import asyncio
-import os
 from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
 from pathlib import Path
@@ -27,14 +26,9 @@ from .test_lifecycle import create, revision, released, ready, count, writer
 
 
 @pytest.fixture
-def pg(tmp_path, monkeypatch):
-    dsn = os.environ.get("RAG_EPOCH10_TEST_DSN")
-    if not dsn:
-        pytest.skip(
-            "Set RAG_EPOCH10_TEST_DSN to a disposable *_test PostgreSQL database"
-        )
-    if not sa.engine.make_url(dsn).database.endswith("_test"):
-        pytest.fail("Refusing a non-test database")
+def pg(tmp_path, monkeypatch, database_settings):
+    # The root fixture skipped unless the configured database is disposable.
+    dsn = database_settings.dsn
     monkeypatch.setenv("RAG_BACKEND_DB_DSN", dsn)
     command.upgrade(
         Config(str(Path(__file__).resolve().parents[2] / "alembic.ini")), "head"

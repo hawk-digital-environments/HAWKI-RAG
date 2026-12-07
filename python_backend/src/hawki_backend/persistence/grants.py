@@ -10,8 +10,6 @@ never reported as a permission problem and never turns into an accidental
 allow.
 """
 
-import logging
-
 import sqlalchemy as sa
 from sqlalchemy import select
 from sqlalchemy.engine import Engine
@@ -21,9 +19,8 @@ from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 from hawki_backend.auth.models import AuthenticatedPrincipal
 from hawki_backend.authorization.errors import AuthorizationUnavailableError
 from hawki_backend.authorization.models import AuthorizationAction
+from hawki_backend.persistence.engine import log_unavailable
 from hawki_backend.persistence.schema import ACTIVE_STATUS, dataset_grants, datasets
-
-_logger = logging.getLogger(__name__)
 
 # The active status is a server-side invariant, not caller input, so it is
 # written into the statement as a literal. A bound parameter would invite a
@@ -74,7 +71,7 @@ class DatabaseGrantReader:
             # A driver failure and an exhausted connection pool are the same
             # kind of event: the grant store could not answer. Neither is a
             # refusal, and neither may reach the caller as it is.
-            _log_unavailable(error)
+            log_unavailable(error, "grant")
         else:
             return row is not None
         # The failure is raised outside the handler, so the database
@@ -91,7 +88,18 @@ def grant_statement(
     dataset_id: str,
     action: AuthorizationAction,
 ) -> sa.Select:
-    """Return the single statement the reader runs."""
+    """Return the one statement that answers whether a grant is held.
+
+    Args:
+        principal: The authenticated principal asking for the grant.
+        dataset_id: The dataset the action would touch.
+        action: The action the principal wants to perform.
+
+    Returns:
+        A statement that selects a constant for exactly one matching grant on
+        an active dataset of the principal's tenant. Every ordinary refusal
+        is the same answer: the statement matched no row.
+    """
     return (
         select(sa.literal_column("1"))
         .select_from(
@@ -117,21 +125,4 @@ def grant_statement(
     )
 
 
-def _log_unavailable(error: DBAPIError) -> None:
-    """Record that the grant store could not be reached, without its detail.
-
-    The driver's message can name the host, the port, the database and the
-    account, so it is never logged. The error type and the SQLSTATE are
-    enough to tell a refused connection from a broken statement.
-    """
-    original = getattr(error, "orig", None)
-    _logger.error(
-        "the grant store could not be reached",
-        extra={
-            "error_type": type(original).__name__ if original else type(error).__name__,
-            "sqlstate": getattr(original, "sqlstate", None),
-        },
-    )
-
-
-__all__ = ["DatabaseGrantReader"]
+__all__ = ["DatabaseGrantReader", "grant_statement"]

@@ -28,10 +28,11 @@ from hawki_backend.persistence.datasets import (
     lock_active_dataset,
     lock_dataset_for_cleanup,
 )
-from hawki_backend.persistence.engine import (
+from hawki_backend.persistence.locks import (
+    advisory_xact_lock,
+    lock_key,
     locked_row,
-    lock_transaction,
-    try_session_lock,
+    try_advisory_session_lock,
 )
 from hawki_backend.workflow_control.repository import source_workflow_operation
 from hawki_rag_contracts.pipeline.identity import document_id
@@ -40,12 +41,8 @@ from .input import ManagedError, digest
 from .schema import documents, events, mutations, revisions
 
 
-def _lock_key(value: str) -> int:
-    return int.from_bytes(bytes.fromhex(digest(value))[:8], "big", signed=True)
-
-
 def lock(connection: Connection, value: str) -> None:
-    lock_transaction(connection, _lock_key(value))
+    advisory_xact_lock(connection, lock_key(value))
 
 
 class ManagedRepository:
@@ -455,8 +452,8 @@ class ManagedRepository:
 
     @contextmanager
     def cleanup_owner(self, mutation: dict) -> Iterator[None]:
-        key = _lock_key("managed-cleanup:" + mutation["managed_document_id"])
-        with try_session_lock(self.engine, key) as acquired:
+        key = lock_key("managed-cleanup:" + mutation["managed_document_id"])
+        with try_advisory_session_lock(self.engine, key) as acquired:
             if not acquired:
                 raise ManagedError(202, "Managed cleanup is already pending.")
             yield

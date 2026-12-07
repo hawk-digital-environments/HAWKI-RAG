@@ -12,12 +12,12 @@ from typing import TYPE_CHECKING
 import sqlalchemy as sa
 
 from hawki_backend.auth.models import AuthenticatedPrincipal, PrincipalKind
-from hawki_backend.persistence.engine import locked_row
 from hawki_backend.persistence.datasets import (
     lock_active_dataset,
     DatasetInactiveError,
     DatasetNotFoundError,
 )
+from hawki_backend.persistence.locks import locked_row
 
 from .errors import UrlIngestionError
 from .repository import require_grant
@@ -35,7 +35,7 @@ def accept(
     action: str,
 ) -> dict:
     repository = service.repository
-    row, _ = repository.task(principal.tenant_id, task_id, include_generations=False)
+    row = repository.task_row(principal.tenant_id, task_id)
     service.authorize(principal, row["dataset_id"])
     with repository.engine.begin() as connection:
         try:

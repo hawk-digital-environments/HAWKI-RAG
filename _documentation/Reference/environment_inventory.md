@@ -4,7 +4,7 @@ This inventory counts distinct configuration names, including first-party runtim
 
 The consumer column gives representative owners. `backend/` means `python_backend/src/hawki_backend/`. Package and service paths are relative to `python_rag/`, and an ellipsis abbreviates their import package. **Manual** refers to the supplied Compose deployments. **prod** means the operator supplies or verifies the value for production. **when selected** applies only to the named integration, provider or tool. No row requires entering an internal credential for ordinary local startup. A default for an inactive template is its example value only. A shared default or image adapter can still have a necessary independent consumer. An obsolete candidate has no identified RAWKI consumer and should be checked against operator-managed overlays before removal.
 
-The deployment table has **272 names**. Of these, 271 have a runtime, image or tool contract and one (`LOG_LEVEL`) retains an unverified upstream image contract. The primary owners are 213 first-party application and worker settings, 25 service-image/infrastructure inputs, 16 Docker/host/release inputs, 13 SDK/dependency inputs and four operator inputs. The separate tool, build/process and test tables contain 21, 28 and 36 names, respectively.
+The deployment table has **272 names**. Of these, 271 have a runtime, image or tool contract and one (`LOG_LEVEL`) retains an unverified upstream image contract. The primary owners are 213 first-party application and worker settings, 25 service-image/infrastructure inputs, 16 Docker/host/release inputs, 13 SDK/dependency inputs and four operator inputs. The separate tool, build/process and test tables contain 21, 28 and 32 names, respectively.
 
 The former deployment count of 275 included seven ineffective names and one rejected spelling. The project-wide env-file selector has also been retired. Six SDK inputs are now counted explicitly. This accounting includes compatibility aliases with active readers. Moving an image variable into a service adapter leaves it in the count.
 
@@ -358,17 +358,13 @@ Use the [operator contract and precedence guide](../Operations/5_environment_db_
 
 | Name | Purpose | Consumer | Default | Scope | Manual | Classification | Related setting | Historical | Decision |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `RAG_BACKEND_DB_TESTING` | Unlock disposable PostgreSQL integration tests together with a test DSN | python_backend/tests/persistence/guard.py, python_backend/tests/persistence/test_guard.py | `off` | Tests | when selected | SECURITY-CRITICAL | — | — | keep |
-| `RAG_EPOCH10_TEST_DSN` | Select a disposable PostgreSQL database for this integration suite | python_backend/tests/managed_documents/test_postgres.py | `unset` | Tests | when selected | DEFAULT | — | — | keep |
+| `RAG_BACKEND_DB_TESTING` | Unlock every disposable PostgreSQL integration suite together with a test DSN | python_backend/tests/persistence/guard.py, python_backend/tests/conftest.py | `off` | Tests | when selected | SECURITY-CRITICAL | — | — | keep |
 | `RAG_EPOCH11_TEMPORAL_ADDRESS` | Epoch11 temporal address | python_backend/tests/url_ingestion/test_temporal_dispatch_recovery.py, python_backend/tests/url_ingestion/test_temporal_terminal_acknowledgement.py | `unset` | Tests | no | DEFAULT | — | — | keep |
 | `RAG_EPOCH11_TEMPORAL_NAMESPACE` | Epoch11 temporal namespace | python_backend/tests/url_ingestion/test_temporal_dispatch_recovery.py | `default` | Tests | no | DEFAULT | — | — | keep |
-| `RAG_EPOCH11_TEST_DSN` | Select a disposable PostgreSQL database for this integration suite | python_backend/tests/url_ingestion/test_postgres.py | `unset` | Tests | when selected | DEFAULT | — | — | keep |
 | `RAG_EPOCH14_NEO4J_URI` | Epoch14 neo4j uri | python_backend/tests/ops/test_live.py | `unset` | Tests | no | DEFAULT | — | — | keep |
 | `RAG_EPOCH14_QDRANT_URL` | Epoch14 qdrant url | python_backend/tests/ops/test_live.py | `unset` | Tests | no | DEFAULT | — | — | keep |
-| `RAG_EPOCH14_TEST_DSN` | Select a disposable PostgreSQL database for this integration suite | python_backend/tests/ops/test_postgres.py | `unset` | Tests | when selected | DEFAULT | — | — | keep |
 | `RAG_EPOCH15C_PG_CONTAINER` | Epoch15c pg container | python_backend/tests/test_postgres_readiness_privileges.py | `unset` | Tests | no | DEFAULT | — | — | keep |
 | `RAG_EPOCH9_LIVE` | Epoch9 live | python_backend/tests/text_ingestion/test_live_writer_fence.py | `unset` | Tests | when selected | DEFAULT | — | — | keep |
-| `RAG_EPOCH9_TEST_DSN` | Select a disposable PostgreSQL database for this integration suite | python_backend/tests/text_ingestion/test_postgres.py | `unset` | Tests | when selected | DEFAULT | — | — | keep |
 | `RAWKI_INTEGRATION_BACKEND_URL` | Integration backend url | python_rag/tests/end_to_end/integration/test_direct_text_ingestion.py, python_rag/tests/end_to_end/test_direct_text_contract.py | `http://127.0.0.1:8080` | Tests | no | DEFAULT | — | — | keep |
 | `RAWKI_INTEGRATION_INGEST_TIMEOUT` | Bound time spent on rawki integration ingest requests | python_rag/tests/end_to_end/integration/test_direct_text_ingestion.py | `300` | Tests | no | DEFAULT | — | — | keep |
 | `RAWKI_INTEGRATION_LITELLM_API_URL` | Integration litellm api url | packages/model_providers/tests/integration/conftest.py | `LITELLM_API_URL` | Tests | no | DEFAULT | — | — | keep |

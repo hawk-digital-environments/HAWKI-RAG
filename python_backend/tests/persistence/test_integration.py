@@ -14,7 +14,10 @@ from sqlalchemy.exc import IntegrityError
 
 from hawki_backend.auth.models import AuthenticatedPrincipal, PrincipalKind
 from hawki_backend.authorization.models import AuthorizationAction
-from hawki_backend.persistence.engine import lock_transaction, try_session_lock
+from hawki_backend.persistence.locks import (
+    advisory_xact_lock,
+    try_advisory_session_lock,
+)
 from hawki_backend.persistence.grants import DatabaseGrantReader
 from hawki_backend.persistence.schema import dataset_grants, datasets
 
@@ -28,18 +31,18 @@ PRINCIPAL_ID = "user-1"
 def test_transaction_and_session_locks_keep_their_own_lifetimes(database: Engine):
     key = 123456789012
     with database.begin() as connection:
-        lock_transaction(connection, key)
-        with try_session_lock(database, key) as acquired:
+        advisory_xact_lock(connection, key)
+        with try_advisory_session_lock(database, key) as acquired:
             assert not acquired
 
     with pytest.raises(RuntimeError, match="owner failed"):
-        with try_session_lock(database, key) as acquired:
+        with try_advisory_session_lock(database, key) as acquired:
             assert acquired
-            with try_session_lock(database, key) as other:
+            with try_advisory_session_lock(database, key) as other:
                 assert not other
             raise RuntimeError("owner failed")
 
-    with try_session_lock(database, key) as acquired:
+    with try_advisory_session_lock(database, key) as acquired:
         assert acquired
 
 
@@ -58,14 +61,14 @@ def test_failed_unlock_discards_the_connection(database: Engine):
     event.listen(database, "invalidate", record_invalidation)
     try:
         with pytest.raises(RuntimeError, match="unlock failed"):
-            with try_session_lock(database, key) as acquired:
+            with try_advisory_session_lock(database, key) as acquired:
                 assert acquired
     finally:
         event.remove(database, "before_cursor_execute", fail_unlock)
         event.remove(database, "invalidate", record_invalidation)
 
     assert len(invalidations) == 1
-    with try_session_lock(database, key) as acquired:
+    with try_advisory_session_lock(database, key) as acquired:
         assert acquired
 
 

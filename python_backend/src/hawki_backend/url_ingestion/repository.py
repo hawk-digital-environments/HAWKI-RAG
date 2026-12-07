@@ -9,13 +9,20 @@ import sqlalchemy as sa
 from sqlalchemy.engine import Connection, Engine
 
 from hawki_backend.auth.models import AuthenticatedPrincipal
+from hawki_backend.authorization.models import AuthorizationAction
 from hawki_backend.persistence.datasets import (
     DatasetInactiveError,
     DatasetNotFoundError,
     lock_active_dataset,
     lock_dataset_for_cleanup,
 )
-from hawki_backend.persistence.schema import datasets, dataset_grants
+from hawki_backend.persistence.grants import grant_statement
+from hawki_backend.persistence.locks import (
+    advisory_xact_lock,
+    lock_key,
+    locked_row,
+    try_advisory_session_lock,
+)
 from hawki_backend.text_ingestion.writers import (
     WriterConflict,
     WriterEvent,
@@ -29,10 +36,11 @@ from .errors import UrlIngestionError
 from .cadence import next_refresh
 from .artifacts import verify_manifest
 from .identity import digest, source_identity
-from hawki_backend.persistence.engine import locked_row, try_session_lock
-
-from .locking import lock, lock_key
 from .schema import events, generations, requests, sources
+
+
+def lock(connection: Connection, name: str) -> None:
+    advisory_xact_lock(connection, lock_key(name))
 
 
 def require_grant(
@@ -41,23 +49,9 @@ def require_grant(
     # Hold both rows through the mutation transaction. Revocation/archive cannot
     # race between an earlier policy decision and allocation of URL authority.
     grant = connection.execute(
-        sa.select(dataset_grants.c.principal_id)
-        .select_from(
-            dataset_grants.join(
-                datasets,
-                (datasets.c.tenant_id == dataset_grants.c.tenant_id)
-                & (datasets.c.dataset_id == dataset_grants.c.dataset_id),
-            )
-        )
-        .where(
-            datasets.c.tenant_id == principal.tenant_id,
-            datasets.c.dataset_id == dataset,
-            datasets.c.status == "active",
-            dataset_grants.c.principal_type == principal.kind.value,
-            dataset_grants.c.principal_id == principal.principal_id,
-            dataset_grants.c.permission == "ingest",
-        )
-        .with_for_update()
+        grant_statement(
+            principal, dataset, AuthorizationAction.INGEST
+        ).with_for_update()
     ).first()
     if grant is None:
         raise UrlIngestionError(404, "The requested dataset is not available.")
@@ -106,20 +100,10 @@ class UrlRepository:
             raise UrlIngestionError(404, "URL operation was not found.")
         return row
 
-    def task(
-        self, tenant: str, task_id: str, *, include_generations: bool = True
-    ) -> tuple[dict, list[dict]]:
+    def task(self, tenant: str, task_id: str) -> tuple[dict, list[dict]]:
+        """Return one task with its generations, read in the same transaction."""
         with self.engine.connect() as connection:
-            row = locked_row(
-                connection,
-                requests,
-                requests.c.tenant_id == tenant,
-                requests.c.task_id == task_id,
-            )
-            if row is None:
-                raise UrlIngestionError(404, "URL task was not found.")
-            if not include_generations:
-                return row, []
+            row = self._locked_task(connection, tenant, task_id)
             children = list(
                 connection.execute(
                     sa.select(generations)
@@ -128,6 +112,23 @@ class UrlRepository:
                 ).mappings()
             )
         return row, [dict(child) for child in children]
+
+    def task_row(self, tenant: str, task_id: str) -> dict:
+        """Return one task without its generations."""
+        with self.engine.connect() as connection:
+            return self._locked_task(connection, tenant, task_id)
+
+    @staticmethod
+    def _locked_task(connection: Connection, tenant: str, task_id: str) -> dict:
+        row = locked_row(
+            connection,
+            requests,
+            requests.c.tenant_id == tenant,
+            requests.c.task_id == task_id,
+        )
+        if row is None:
+            raise UrlIngestionError(404, "URL task was not found.")
+        return row
 
     def claim(
         self,
@@ -338,7 +339,7 @@ class UrlRepository:
     @contextmanager
     def execution_owner(self, operation: dict) -> Iterator[None]:
         key = lock_key("url-source:" + operation["source_id"])
-        with try_session_lock(self.engine, key) as acquired:
+        with try_advisory_session_lock(self.engine, key) as acquired:
             if not acquired:
                 raise UrlIngestionError(
                     202, "URL operation is already being reconciled."

@@ -19,13 +19,13 @@ from sqlalchemy.exc import IntegrityError
 
 from .deletion import DeletionSnapshot, owner_identity
 from .identity import document_id
-from hawki_backend.persistence.engine import lock_transaction
 from hawki_backend.persistence.datasets import (
     DatasetInactiveError,
     DatasetNotFoundError,
     lock_active_dataset,
     lock_dataset_for_cleanup,
 )
+from hawki_backend.persistence.locks import advisory_xact_lock, lock_key
 
 from .writers import WriterConflict, WriterEvent, update_writer, writers_released
 
@@ -228,7 +228,7 @@ class TextOperationRepository:
                 store_artifact()
             try:
                 with connection.begin_nested():
-                    inserted = (
+                    inserted_row = (
                         connection.execute(
                             ingest_text_operations.insert()
                             .values(**values)
@@ -240,7 +240,7 @@ class TextOperationRepository:
             except IntegrityError:
                 pass
             else:
-                return dict(inserted), True
+                return dict(inserted_row), True
             row = (
                 connection.execute(_operation_by_key(tenant_id, idempotency_key))
                 .mappings()
@@ -675,13 +675,7 @@ class TextOperationRepository:
     def _lock_source(connection: sa.Connection, tenant_id: str, source_id: str) -> None:
         # Serialize claim vs deletion even when no operation row exists yet.
         # Released at transaction end, before any network operation.
-        if connection.dialect.name == "postgresql":
-            key = int.from_bytes(
-                hashlib.sha256((tenant_id + "|" + source_id).encode()).digest()[:8],
-                "big",
-                signed=True,
-            )
-            lock_transaction(connection, key)
+        advisory_xact_lock(connection, lock_key(tenant_id + "|" + source_id))
 
 
 __all__ = [

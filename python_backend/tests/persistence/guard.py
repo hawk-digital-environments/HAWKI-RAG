@@ -1,6 +1,6 @@
-"""The safety guard for the database-backed persistence tests.
+"""The safety guard for every database-backed test.
 
-The persistence tests destroy what they work on. They run `alembic
+The database-backed tests destroy what they work on. They run `alembic
 downgrade base`, they delete every row of the owned tables, and they
 recreate the migration state. That is only ever acceptable against a
 database that exists to be destroyed.

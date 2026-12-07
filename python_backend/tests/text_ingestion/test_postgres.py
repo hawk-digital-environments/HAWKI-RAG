@@ -1,7 +1,6 @@
 """Disposable PostgreSQL verifies actual claim and cleanup serialization."""
 
 import asyncio
-import os
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event, Barrier
 from types import SimpleNamespace
@@ -30,10 +29,9 @@ from hawki_backend.text_ingestion.validation import TextIngestionRequest
 from hawki_backend.workflow_control.repository import OperationRepository
 from hawki_backend.workflow_control.schema import operations
 from hawki_backend.workflow_control.service import WorkflowControl
-from .conftest import payload
-from .test_writer_fencing import writer_event
 from hawki_backend.main import create_app
-from .conftest import ingest_text
+from .conftest import install_ingest_route, payload
+from .test_writer_fencing import writer_event
 from .test_delete_snapshot import (
     test_delayed_delete_selects_b_after_a_was_deleted as check_collection_interleaving,
     test_stale_final_snapshot_never_removes_artifacts_or_marks_successor_deleted as check_stale_snapshot,
@@ -42,12 +40,9 @@ from hawki_backend.text_ingestion.writers import WriterEvent, WriterConflict
 
 
 @pytest.fixture
-def pg(env, monkeypatch):
-    dsn = os.environ.get("RAG_EPOCH9_TEST_DSN")
-    if not dsn:
-        pytest.skip("Set RAG_EPOCH9_TEST_DSN to a disposable *_test database")
-    if not sa.engine.make_url(dsn).database.endswith("_test"):
-        pytest.fail("refusing non-test database")
+def pg(env, monkeypatch, database_settings):
+    # The root fixture skipped unless the configured database is disposable.
+    dsn = database_settings.dsn
     monkeypatch.setenv("RAG_BACKEND_DB_DSN", dsn)
     command.upgrade(
         Config(str(Path(__file__).resolve().parents[2] / "alembic.ini")), "head"
@@ -102,10 +97,7 @@ def pg(env, monkeypatch):
         text_ingestion_service=service,
         text_ingestion_secret="event-test-secret",
     )
-    # Match the in-memory fixture used by the shared deletion scenarios.
-    app.add_api_route(
-        "/v1/text-ingestions", ingest_text, methods=["POST"], include_in_schema=False
-    )
+    install_ingest_route(app)
     yield SimpleNamespace(
         **{
             **vars(env),
