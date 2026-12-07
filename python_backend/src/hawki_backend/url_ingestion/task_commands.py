@@ -35,7 +35,7 @@ def accept(
     action: str,
 ) -> dict:
     repository = service.repository
-    row, _ = repository.task(principal.tenant_id, task_id, include_generations=False)
+    row = repository.task_row(principal.tenant_id, task_id)
     service.authorize(principal, row["dataset_id"])
     with repository.engine.begin() as connection:
         try:

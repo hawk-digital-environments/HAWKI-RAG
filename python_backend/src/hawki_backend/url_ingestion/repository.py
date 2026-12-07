@@ -100,20 +100,10 @@ class UrlRepository:
             raise UrlIngestionError(404, "URL operation was not found.")
         return row
 
-    def task(
-        self, tenant: str, task_id: str, *, include_generations: bool = True
-    ) -> tuple[dict, list[dict]]:
+    def task(self, tenant: str, task_id: str) -> tuple[dict, list[dict]]:
+        """Return one task with its generations, read in the same transaction."""
         with self.engine.connect() as connection:
-            row = locked_row(
-                connection,
-                requests,
-                requests.c.tenant_id == tenant,
-                requests.c.task_id == task_id,
-            )
-            if row is None:
-                raise UrlIngestionError(404, "URL task was not found.")
-            if not include_generations:
-                return row, []
+            row = self._locked_task(connection, tenant, task_id)
             children = list(
                 connection.execute(
                     sa.select(generations)
@@ -122,6 +112,23 @@ class UrlRepository:
                 ).mappings()
             )
         return row, [dict(child) for child in children]
+
+    def task_row(self, tenant: str, task_id: str) -> dict:
+        """Return one task without its generations."""
+        with self.engine.connect() as connection:
+            return self._locked_task(connection, tenant, task_id)
+
+    @staticmethod
+    def _locked_task(connection: Connection, tenant: str, task_id: str) -> dict:
+        row = locked_row(
+            connection,
+            requests,
+            requests.c.tenant_id == tenant,
+            requests.c.task_id == task_id,
+        )
+        if row is None:
+            raise UrlIngestionError(404, "URL task was not found.")
+        return row
 
     def claim(
         self,
