@@ -14,8 +14,14 @@ uv run --frozen --only-group lint ruff check .
 uv run --frozen --only-group lint ruff format --check .
 ```
 
-Set the integration-test flags and use a disposable PostgreSQL database with
-an isolated test DSN. Keep historical databases out of the integration suite.
+Every database-backed suite shares one gate. Set `RAG_BACKEND_DB_TESTING=1`
+and point `RAG_BACKEND_DB_DSN` at a disposable database whose name ends in
+`_test`; `python_backend/tests/persistence/guard.py` is the only check. Any
+other database skips those tests instead of touching it, so an exported
+application DSN is never used. Keep historical databases out of the
+integration suite. The Temporal, Neo4j and Qdrant suites and the readiness
+privilege container keep their own opt-in variables, listed in the
+[configuration inventory](../Reference/environment_inventory.md#integration-test-inputs).
 Alembic owns `hawki_backend`. Tests and schema checks must not mutate
 historical public tables. The original PHP
 oracles have been captured as inert fixtures, with provenance under

@@ -96,6 +96,13 @@ async def ingest_text(
     )
 
 
+def install_ingest_route(app) -> None:
+    """Expose the test-only ingest endpoint the shared deletion scenarios post to."""
+    app.add_api_route(
+        "/v1/text-ingestions", ingest_text, methods=["POST"], include_in_schema=False
+    )
+
+
 def payload(**changes):
     return dict(
         external_document_id="doc-1",
@@ -240,9 +247,7 @@ def env(tmp_path, monkeypatch):
         text_ingestion_service=service,
         text_ingestion_secret="event-test-secret",
     )
-    app.add_api_route(
-        "/v1/text-ingestions", ingest_text, methods=["POST"], include_in_schema=False
-    )
+    install_ingest_route(app)
     yield SimpleNamespace(
         app=app,
         engine=engine,

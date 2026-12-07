@@ -1,6 +1,5 @@
 """Disposable PostgreSQL proves admission serialization; SQLite makes no lock claim."""
 
-import os
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -25,14 +24,9 @@ from .conftest import configure
 
 
 @pytest.fixture
-def pg(monkeypatch):
-    dsn = os.environ.get("RAG_EPOCH14_TEST_DSN")
-    if not dsn:
-        pytest.skip(
-            "Set RAG_EPOCH14_TEST_DSN to a disposable *_test PostgreSQL database"
-        )
-    if not sa.engine.make_url(dsn).database.endswith("_test"):
-        pytest.fail("Refusing a non-test database")
+def pg(monkeypatch, database_settings):
+    # The root fixture skipped unless the configured database is disposable.
+    dsn = database_settings.dsn
     monkeypatch.setenv("RAG_BACKEND_DB_DSN", dsn)
     command.upgrade(
         Config(str(Path(__file__).resolve().parents[2] / "alembic.ini")), "head"
