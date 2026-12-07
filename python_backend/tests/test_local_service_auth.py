@@ -85,7 +85,11 @@ def test_service_token_has_exact_issuer_audience_client_tenant_and_lifetime(issu
     assert claims["tenant_id"] == "default"
     assert claims["azp"] == claims["sub"] == "rag-management"
     assert claims["scope"] == "rag:query"
-    assert claims["exp"] - claims["iat"] == 300
+    # Local tools obtain the token once and reuse it, so it carries one fixed
+    # expiry instead of a lifetime. The backend accepts that expiry only for
+    # this local issuer (hawki_backend.auth.jwt); see the runtime guide.
+    assert claims["exp"] == module.TOKEN_EXPIRATION == 253402300799
+    assert response.json()["expires_in"] == module.TOKEN_EXPIRATION - claims["iat"]
     assert response.headers["cache-control"] == "no-store"
 
 
