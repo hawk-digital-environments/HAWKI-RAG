@@ -100,8 +100,12 @@ def test_embed_keeps_canonical_prefixed_models(monkeypatch) -> None:
 def test_pinned_ollama_embedding_can_use_an_explicit_gateway_alias(monkeypatch) -> None:
     embedding = _FakeEmbedding([0.1, 0.2])
     completion = _FakeCompletion("OK")
-    monkeypatch.setattr("hawki_model_providers.litellm_sdk.litellm.embedding", embedding)
-    monkeypatch.setattr("hawki_model_providers.litellm_sdk.litellm.completion", completion)
+    monkeypatch.setattr(
+        "hawki_model_providers.litellm_sdk.litellm.embedding", embedding
+    )
+    monkeypatch.setattr(
+        "hawki_model_providers.litellm_sdk.litellm.completion", completion
+    )
     monkeypatch.setenv("OLLAMA_EMBED_LITELLM_ROUTE", "ollama/bge-m3=hawk/BAAI/bge-m3")
     monkeypatch.setenv("LITELLM_API_URL", "https://gateway.example/v1")
     monkeypatch.setenv("LITELLM_API_KEY", "gateway-key")
@@ -138,7 +142,9 @@ def test_invalid_ollama_embedding_route_fails_before_sdk_call(
     monkeypatch: pytest.MonkeyPatch, route: str, message: str
 ) -> None:
     embedding = _FakeEmbedding([0.1])
-    monkeypatch.setattr("hawki_model_providers.litellm_sdk.litellm.embedding", embedding)
+    monkeypatch.setattr(
+        "hawki_model_providers.litellm_sdk.litellm.embedding", embedding
+    )
     monkeypatch.setenv("OLLAMA_EMBED_LITELLM_ROUTE", route)
 
     with pytest.raises(RuntimeError, match=message):
