@@ -88,8 +88,8 @@ services:
                 condition: service_completed_successfully
             postgres:
                 condition: service_healthy
-            temporal:
-                condition: service_started
+            temporal-namespace:
+                condition: service_completed_successfully
         restart: always
         healthcheck:
             test: ["CMD", "test", "-f", "/tmp/hawki-rag-app-ready"]
@@ -125,12 +125,12 @@ services:
                 max-size: "128m"
                 max-file: "3"
 
-    # The Temporal server manages the ingestion workflow orchestration. The
-    # auto-setup variant creates and updates the database schema on startup.
-    temporal:
-        container_name: temporal
-        image: temporalio/auto-setup:1.25.2
-        env_file:
+    # Prepare the two Temporal schemas before the server starts.
+    temporal-schema:
+        extends:
+            file: ./temporal/compose.yml
+            service: temporal-schema
+        env_file: &temporal_env
             - path: .env
               required: true
             - path: .env.ollama
@@ -139,13 +139,25 @@ services:
               required: false
             - path: .env.scraper
               required: false
+
+    temporal:
+        container_name: temporal
+        extends:
+            file: ./temporal/compose.yml
+            service: temporal
+        env_file: *temporal_env
         restart: always
-        depends_on:
-            postgres:
-                condition: service_healthy
+        volumes:
+            - ./temporal/dynamicconfig.yml:/etc/temporal/config/dynamicconfig/docker.yaml:ro
         networks:
             - default
             - hawki-rag-network
+
+    temporal-namespace:
+        extends:
+            file: ./temporal/compose.yml
+            service: temporal-namespace
+        env_file: *temporal_env
 
     # Qdrant stores the semantic vectors. The official image ships bash but no
     # HTTP client, so the health check probes /readyz through bash's /dev/tcp.
@@ -229,8 +241,8 @@ services:
                 condition: service_healthy
             hawki_rag_neo4j:
                 condition: service_healthy
-            temporal:
-                condition: service_started
+            temporal-namespace:
+                condition: service_completed_successfully
             # Ollama startup gate: restored by docker-compose.with-ollama.yml.
         restart: always
         stop_grace_period: 40s
@@ -285,8 +297,8 @@ services:
         depends_on:
             migrator:
                 condition: service_completed_successfully
-            temporal:
-                condition: service_started
+            temporal-namespace:
+                condition: service_completed_successfully
         restart: always
         stop_grace_period: 15s
         networks:

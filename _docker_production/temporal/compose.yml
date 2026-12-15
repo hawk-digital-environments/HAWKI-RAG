@@ -1,0 +1,89 @@
+x-temporal-admin: &temporal_admin
+  image: ${TEMPORAL_ADMIN_TOOLS_IMAGE:-temporalio/admin-tools:${TEMPORAL_ADMIN_TOOLS_VERSION:-1.25.2-tctl-1.18.1-cli-1.1.1}}
+  entrypoint: ["/bin/sh", "-eu", "-c"]
+  restart: "on-failure:3"
+
+services:
+  temporal-schema:
+    <<: *temporal_admin
+    depends_on:
+      postgres:
+        condition: service_healthy
+    command:
+      - |
+        if [ "$${SKIP_SCHEMA_SETUP:-false}" = true ]; then
+            exit 0
+        fi
+
+        export SQL_PASSWORD="$${POSTGRES_PWD:?POSTGRES_PWD is required}"
+
+        sql_tool() {
+            temporal-sql-tool \
+                --plugin "$${DB:-postgres12}" \
+                --ep "$${POSTGRES_SEEDS:-postgres}" \
+                --port "$${DB_PORT:-5432}" \
+                --user "$${POSTGRES_USER:?POSTGRES_USER is required}" \
+                --tls="$${POSTGRES_TLS_ENABLED:-false}" \
+                --tls-disable-host-verification="$${POSTGRES_TLS_DISABLE_HOST_VERIFICATION:-false}" \
+                --tls-cert-file "$${POSTGRES_TLS_CERT_FILE:-}" \
+                --tls-key-file "$${POSTGRES_TLS_KEY_FILE:-}" \
+                --tls-ca-file "$${POSTGRES_TLS_CA_FILE:-}" \
+                --tls-server-name "$${POSTGRES_TLS_SERVER_NAME:-}" \
+                "$$@"
+        }
+
+        setup_schema() {
+            database=$$1
+            schema=$$2
+            if [ "$${SKIP_DB_CREATE:-false}" != true ] && [ "$$database" != "$$POSTGRES_USER" ]; then
+                sql_tool --db "$$database" create
+            fi
+            sql_tool --db "$$database" setup-schema -v 0.0
+            sql_tool --db "$$database" update-schema -d "/etc/temporal/schema/postgresql/v12/$$schema/versioned"
+        }
+
+        setup_schema "$${DBNAME:-temporal}" temporal
+        setup_schema "$${VISIBILITY_DBNAME:-temporal_visibility}" visibility
+
+  temporal:
+    image: temporalio/server:${TEMPORAL_SERVER_VERSION:-1.25.2}
+    depends_on:
+      temporal-schema:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "nc", "-z", "127.0.0.1", "7233"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 15s
+
+  temporal-namespace:
+    <<: *temporal_admin
+    depends_on:
+      temporal:
+        condition: service_healthy
+    command:
+      - |
+        address=temporal:7233
+        wait_for_temporal() {
+            tries=0
+            until temporal "$$@" --address "$$address" --command-timeout 5s; do
+                tries=$$((tries + 1))
+                if [ "$$tries" -ge 15 ]; then
+                    return 1
+                fi
+                sleep 2
+            done
+        }
+
+        wait_for_temporal operator cluster health
+        if [ "$${SKIP_DEFAULT_NAMESPACE_CREATION:-false}" = true ]; then
+            exit 0
+        fi
+
+        namespace=$${DEFAULT_NAMESPACE:-default}
+        if ! temporal operator namespace describe --address "$$address" -n "$$namespace" >/dev/null 2>&1; then
+            temporal operator namespace create --address "$$address" -n "$$namespace" --retention "$${DEFAULT_NAMESPACE_RETENTION:-24h}" ||
+                temporal operator namespace describe --address "$$address" -n "$$namespace"
+        fi
+        wait_for_temporal workflow list -n "$$namespace" --limit 1 >/dev/null

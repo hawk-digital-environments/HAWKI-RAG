@@ -101,8 +101,8 @@ The `docker-compose.yml` contains a setup of multiple services:
 * `postgres` - The PostgreSQL container. It stores the Laravel metadata and
   the Temporal persistence.
 * `temporal` - The Temporal server that orchestrates the ingestion workflows.
-  The auto-setup variant creates and updates its own database schema on
-  startup.
+  The `temporal-schema` and `temporal-namespace` jobs prepare its databases and
+  namespace. See [Temporal Operations](../Operations/temporal_operations.md#server-startup-and-upgrades).
 * `qdrant` - The vector store for chunk text, payloads, and embeddings.
 * `hawki_rag_neo4j` - The knowledge-graph store used when ingestion runs with
   graph extraction enabled.

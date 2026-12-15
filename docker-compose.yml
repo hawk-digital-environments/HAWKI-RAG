@@ -29,8 +29,8 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-      temporal:
-        condition: service_started
+      temporal-namespace:
+        condition: service_completed_successfully
     healthcheck:
       test: ["CMD", "test", "-f", "/tmp/hawki-rag-app-ready"]
       interval: 5s
@@ -62,17 +62,30 @@ services:
   # -------------------------------------------------
   # Temporal Server and optional UI
   # -------------------------------------------------
+  temporal-schema:
+    <<: *service_env
+    extends:
+      file: ./_docker_production/temporal/compose.yml
+      service: temporal-schema
+
   temporal:
     <<: *service_env
-    image: temporalio/auto-setup:1.25.2
+    extends:
+      file: ./_docker_production/temporal/compose.yml
+      service: temporal
     container_name: temporal
     restart: unless-stopped
-    depends_on:
-      postgres:
-        condition: service_healthy
+    volumes:
+      - ./_docker_production/temporal/dynamicconfig.yml:/etc/temporal/config/dynamicconfig/docker.yaml:ro
     networks:
       - default
       - hawki-network
+
+  temporal-namespace:
+    <<: *service_env
+    extends:
+      file: ./_docker_production/temporal/compose.yml
+      service: temporal-namespace
 
   # -------------------------------------------------
   # Optional Temporal Web UI: additive addon file
@@ -170,8 +183,8 @@ services:
         condition: service_healthy
       hawki_rag_neo4j:
         condition: service_healthy
-      temporal:
-        condition: service_started
+      temporal-namespace:
+        condition: service_completed_successfully
       # Ollama startup gate: restored by compose/with_ollama.yml.
     restart: unless-stopped
     stop_grace_period: 40s
@@ -195,8 +208,8 @@ services:
     pull_policy: never
     container_name: hawki_rag_temporal_workflow_worker
     depends_on:
-      temporal:
-        condition: service_started
+      temporal-namespace:
+        condition: service_completed_successfully
     restart: unless-stopped
     stop_grace_period: 15s
     networks:

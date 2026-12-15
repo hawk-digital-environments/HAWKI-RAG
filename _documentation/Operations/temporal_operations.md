@@ -38,6 +38,50 @@ Client and workers must agree on address, namespace, registered workflow type,
 and queue names. A new namespace must exist in the Temporal deployment.
 Do not confuse task queues with Laravel's PostgreSQL-backed application queue.
 
+## Server startup and upgrades
+
+Compose runs `temporalio/server` and uses `temporalio/admin-tools` for two
+one-shot services. `temporal-schema` prepares the persistence and visibility
+databases before the server starts. `temporal-namespace` ensures the configured
+namespace exists before Laravel, the bridge, and the workers start.
+Both deployments load the job definitions from the shared Temporal Compose
+file.
+
+The switch from `temporalio/auto-setup` keeps the server at 1.25.2 for the
+first rollout. Back up the Temporal persistence and visibility databases,
+deploy the updated Compose files and the `temporal/` directory, and keep the
+existing PostgreSQL volume and Compose project name. After startup, confirm
+that a known execution is still visible and a new ingestion completes.
+
+Rehearse the version upgrade on restored copies of both databases. For each
+row, set the two values in the deployment environment and apply the same
+Compose configuration. Remove `SKIP_SCHEMA_SETUP=true` before advancing to
+1.26. Compose runs the target schema job before starting the server. Verify
+workflow history and a new ingestion before proceeding to the next row.
+
+On the Compose host, use `docker compose up -d temporal-namespace` with the
+deployment's usual project and file options to apply just the Temporal
+services. Then run `docker compose wait temporal-namespace` to verify the
+one-shot job succeeded.
+
+| `TEMPORAL_SERVER_VERSION` | `TEMPORAL_ADMIN_TOOLS_IMAGE` |
+|---|---|
+| `1.25.2` | `temporalio/admin-tools:1.25.2-tctl-1.18.1-cli-1.1.1` |
+| `1.26.3` | `temporalio/auto-setup:1.26.3` |
+| `1.27.4` | `temporalio/auto-setup:1.27.4` |
+| `1.28.4` | `temporalio/admin-tools:1.28.4-tctl-1.18.4-cli-1.6.2` |
+| `1.29.7` | `temporalio/admin-tools:1.29.7-tctl-1.18.4-cli-1.7.2` |
+| `1.30.10` | `temporalio/admin-tools:1.30.10` |
+| `1.31.6` | `temporalio/admin-tools:1.31.6` |
+| `1.32.3` | `temporalio/admin-tools:1.32.3` |
+
+The 1.26 and 1.27 jobs use the matching tools and schemas bundled in the
+legacy images. Their Compose entrypoints invoke the schema and namespace
+commands directly. For a fresh install with empty Temporal databases, start
+with the final row. For an existing installation, review each release's
+requirements and plan for the PostgreSQL visibility rebuilds in 1.30 and 1.31.
+See the [Temporal upgrade guide](https://docs.temporal.io/self-hosted-guide/upgrade-server).
+
 ## Activity budgets and retries
 
 These activity deadlines and the five-attempt retry policy are **hard-coded in
