@@ -53,6 +53,7 @@ def _clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
         "OLLAMA_EMBED_TIMEOUT",
         "OLLAMA_EMBED_MAX_CHARS",
         "OLLAMA_EMBED_NAN_ZERO_FALLBACK",
+        "OLLAMA_EMBED_LITELLM_ROUTE",
         "OLLAMA_CHAT_TIMEOUT",
         "OLLAMA_CHAT_RETRIES",
         "OLLAMA_CHAT_BACKOFF",
@@ -94,6 +95,56 @@ def test_embed_keeps_canonical_prefixed_models(monkeypatch) -> None:
     provider.embed("warm it")
 
     assert fake.calls[0]["model"] == "openai/text-embedding-3-small"
+
+
+def test_pinned_ollama_embedding_can_use_an_explicit_gateway_alias(monkeypatch) -> None:
+    embedding = _FakeEmbedding([0.1, 0.2])
+    completion = _FakeCompletion("OK")
+    monkeypatch.setattr("hawki_model_providers.litellm_sdk.litellm.embedding", embedding)
+    monkeypatch.setattr("hawki_model_providers.litellm_sdk.litellm.completion", completion)
+    monkeypatch.setenv("OLLAMA_EMBED_LITELLM_ROUTE", "ollama/bge-m3=hawk/BAAI/bge-m3")
+    monkeypatch.setenv("LITELLM_API_URL", "https://gateway.example/v1")
+    monkeypatch.setenv("LITELLM_API_KEY", "gateway-key")
+    monkeypatch.setenv("OLLAMA_KEEP_ALIVE", "5m")
+    provider = _provider()
+    provider.embed_model = "ollama/bge-m3"
+
+    assert provider.embed("stored chunk") == [0.1, 0.2]
+    assert provider.provider_name == "ollama"
+    assert provider.embed_model == "ollama/bge-m3"
+    assert embedding.calls[0]["model"] == "openai/hawk/BAAI/bge-m3"
+    assert embedding.calls[0]["api_base"] == "https://gateway.example/v1"
+    assert embedding.calls[0]["api_key"] == "gateway-key"
+    assert "keep_alive" not in embedding.calls[0]
+
+    provider.chat("system", [{"role": "user", "content": "question"}])
+    assert completion.calls[0]["model"] == "ollama_chat/llama3.1:8b"
+    assert completion.calls[0]["api_base"] == "http://ollama:11434"
+
+    provider.embed_model = "bge-m3"
+    provider.embed("another chunk")
+    assert embedding.calls[1]["model"] == "ollama/bge-m3"
+    assert embedding.calls[1]["api_base"] == "http://ollama:11434"
+
+
+@pytest.mark.parametrize(
+    ("route", "message"),
+    [
+        ("bge-m3", "must specify an Ollama model and gateway alias"),
+        ("bge-m3=hawk/BAAI/bge-m3", "requires LITELLM_API_URL"),
+    ],
+)
+def test_invalid_ollama_embedding_route_fails_before_sdk_call(
+    monkeypatch: pytest.MonkeyPatch, route: str, message: str
+) -> None:
+    embedding = _FakeEmbedding([0.1])
+    monkeypatch.setattr("hawki_model_providers.litellm_sdk.litellm.embedding", embedding)
+    monkeypatch.setenv("OLLAMA_EMBED_LITELLM_ROUTE", route)
+
+    with pytest.raises(RuntimeError, match=message):
+        _provider().embed("stored chunk")
+
+    assert embedding.calls == []
 
 
 def test_embed_passes_keep_alive_on_the_ollama_route(monkeypatch) -> None:

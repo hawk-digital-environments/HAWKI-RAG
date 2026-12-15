@@ -16,6 +16,10 @@ contributes only the transport:
   provided") and would speak Ollama/Anthropic wire protocols at an
   OpenAI endpoint.
 
+An operator can route one verified, dataset-pinned Ollama embedding model
+through a gateway deployment with ``OLLAMA_EMBED_LITELLM_ROUTE``. The
+mapping applies at embedding call time, preserving the dataset's model identity.
+
 The transport-agnostic hygiene inherited from the former native clients
 lives in :mod:`hawki_model_providers.helpers`: prompt cleaning, embedding
 dimension inference, the NaN zero-vector fallback, and chat retry knobs.
@@ -124,6 +128,26 @@ class LiteLLMSDKProvider:
         kwargs.update(self._keep_alive())
         return {key: value for key, value in kwargs.items() if value is not None}
 
+    def _embedding_target(self, model: str) -> tuple[LiteLLMSDKProvider, str]:
+        """Resolve the transport and deployment for a pinned embedding model."""
+        mapping = _env("OLLAMA_EMBED_LITELLM_ROUTE")
+        if self.provider_name != "ollama" or not mapping:
+            return self, model
+
+        source, separator, target = mapping.partition("=")
+        if not separator or not source.strip() or not target.strip():
+            raise RuntimeError(
+                "OLLAMA_EMBED_LITELLM_ROUTE must specify an Ollama model and "
+                "gateway alias in the form ollama_model=gateway_alias."
+            )
+        if model != source.strip():
+            return self, model
+
+        gateway = LiteLLMSDKProvider("litellm")
+        if not gateway.base:
+            raise RuntimeError("OLLAMA_EMBED_LITELLM_ROUTE requires LITELLM_API_URL.")
+        return gateway, target.strip()
+
     def _require_model(self, attribute: str, capability: str) -> str:
         model = getattr(self, attribute)
         if not model:
@@ -147,12 +171,13 @@ class LiteLLMSDKProvider:
 
     def embed(self, text: str) -> list[float]:
         model = self._require_model("embed_model", "embedding")
+        transport, deployment = self._embedding_target(model)
         prompt = clean_embedding_text(text)
         try:
             response = litellm.embedding(
-                model=self._route(model, chat=False),
+                model=transport._route(deployment, chat=False),
                 input=[prompt],
-                **self._request_kwargs(chat=False),
+                **transport._request_kwargs(chat=False),
             )
         except Exception as exc:
             if embed_nan_zero_fallback_enabled() and is_nan_embedding_failure(exc):
